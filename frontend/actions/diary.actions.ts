@@ -3,6 +3,8 @@
 import prisma from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { uploadToCloudinary } from '@/lib/cloudinary';
+import { ensureDiaryExtensionTables } from '@/lib/app-setting';
+import { getIstDateInfo } from '@/lib/calendar-events';
 
 interface DiaryEntryResponse {
   id: number;
@@ -16,6 +18,9 @@ interface DiaryEntryResponse {
   user: { id: number };
   createdAt: string;
   updatedAt: string;
+  unlockDate?: string | null;
+  lockedUntil?: string | null;
+  readReceipt?: { seenByName: string; seenAt: string } | null;
 }
 
 interface GetEntriesResult {
@@ -48,10 +53,7 @@ interface SearchEntriesResult {
   data?: DiaryEntryResponse[];
 }
 
-/**
- * Converts a Prisma diary entry to the response format.
- */
-function formatEntry(entry: {
+type RawDiaryEntryWithExt = {
   id: number;
   date: Date;
   title: string;
@@ -63,7 +65,41 @@ function formatEntry(entry: {
   userId: number;
   createdAt: Date;
   updatedAt: Date;
-}): DiaryEntryResponse {
+  timeCapsule?: { unlockDate: string } | null;
+  readReceipt?: { seenByName: string; seenAt: Date } | null;
+};
+
+/**
+ * Converts a Prisma diary entry to the response format, redacting sealed Time Capsules for the partner.
+ */
+function formatEntryForViewer(
+  entry: RawDiaryEntryWithExt,
+  viewerUserId: number,
+  todayIstDate: string
+): DiaryEntryResponse {
+  const unlockDate = entry.timeCapsule?.unlockDate || null;
+  const isOwner = entry.userId === viewerUserId;
+  const isLockedForViewer = Boolean(!isOwner && unlockDate && todayIstDate < unlockDate);
+
+  if (isLockedForViewer) {
+    return {
+      id: entry.id,
+      date: entry.date.toISOString().split('T')[0],
+      title: 'Sealed Letter 💌',
+      content: '',
+      mood: entry.mood,
+      weather: entry.weather,
+      images: [],
+      voiceNote: null,
+      user: { id: entry.userId },
+      createdAt: entry.createdAt.toISOString(),
+      updatedAt: entry.updatedAt.toISOString(),
+      unlockDate,
+      lockedUntil: unlockDate,
+      readReceipt: null,
+    };
+  }
+
   let parsedImages: Array<{ id: number; url: string; name: string }> = [];
   try {
     parsedImages = JSON.parse(entry.images);
@@ -80,6 +116,14 @@ function formatEntry(entry: {
     }
   }
 
+  const readReceipt =
+    isOwner && entry.readReceipt
+      ? {
+          seenByName: entry.readReceipt.seenByName,
+          seenAt: entry.readReceipt.seenAt.toISOString(),
+        }
+      : null;
+
   return {
     id: entry.id,
     date: entry.date.toISOString().split('T')[0],
@@ -92,6 +136,9 @@ function formatEntry(entry: {
     user: { id: entry.userId },
     createdAt: entry.createdAt.toISOString(),
     updatedAt: entry.updatedAt.toISOString(),
+    unlockDate,
+    lockedUntil: null,
+    readReceipt,
   };
 }
 
@@ -103,12 +150,19 @@ export async function getEntries(): Promise<GetEntriesResult> {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
+
     const entries = await prisma.diaryEntry.findMany({
       where: { userId: user.id },
+      include: { timeCapsule: true, readReceipt: true },
       orderBy: { date: 'desc' },
     });
 
-    return { success: true, data: entries.map(formatEntry) };
+    return {
+      success: true,
+      data: entries.map((e) => formatEntryForViewer(e, user.id, todayIst)),
+    };
   } catch (error) {
     return {
       success: false,
@@ -119,22 +173,42 @@ export async function getEntries(): Promise<GetEntriesResult> {
 
 /**
  * Fetches a single diary entry by ID.
- * Returns the entry only if it belongs to the current user OR their partner.
+ * Redacts sealed time capsules before unlock date; records read receipt when unlocked partner views it.
  */
 export async function getEntryById(id: number): Promise<GetEntryResult> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
+
     const entry = await prisma.diaryEntry.findUnique({
       where: { id },
+      include: { timeCapsule: true, readReceipt: true },
     });
 
     if (!entry) {
       return { success: false, error: 'Entry not found' };
     }
 
-    return { success: true, data: formatEntry(entry) };
+    const unlockDate = entry.timeCapsule?.unlockDate || null;
+    const isLockedForViewer = Boolean(entry.userId !== user.id && unlockDate && todayIst < unlockDate);
+
+    // Record seen stamp when partner opens an unlocked entry for the first time
+    if (entry.userId !== user.id && !isLockedForViewer && !entry.readReceipt) {
+      await prisma.diaryReadReceipt
+        .create({
+          data: {
+            entryId: entry.id,
+            seenById: user.id,
+            seenByName: user.displayName,
+          },
+        })
+        .catch(() => {});
+    }
+
+    return { success: true, data: formatEntryForViewer(entry, user.id, todayIst) };
   } catch (error) {
     return {
       success: false,
@@ -144,8 +218,7 @@ export async function getEntryById(id: number): Promise<GetEntryResult> {
 }
 
 /**
- * Creates a new diary entry.
- * @param data - Entry data including date, title, content, mood, weather
+ * Creates a new diary entry (optionally sealed as a Time Capsule until `unlockDate`).
  */
 export async function createEntry(data: {
   date: string;
@@ -153,11 +226,16 @@ export async function createEntry(data: {
   content: string;
   mood: string;
   weather: string;
-  user?: number; // Ignored — user is determined from auth
+  unlockDate?: string | null;
+  user?: number;
 }): Promise<CreateEntryResult> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
+    const cleanUnlock = data.unlockDate && /^\d{4}-\d{2}-\d{2}$/.test(data.unlockDate) ? data.unlockDate : null;
 
     const entry = await prisma.diaryEntry.create({
       data: {
@@ -167,10 +245,18 @@ export async function createEntry(data: {
         mood: data.mood,
         weather: data.weather,
         userId: user.id,
+        ...(cleanUnlock
+          ? {
+              timeCapsule: {
+                create: { unlockDate: cleanUnlock },
+              },
+            }
+          : {}),
       },
+      include: { timeCapsule: true, readReceipt: true },
     });
 
-    return { success: true, data: formatEntry(entry) };
+    return { success: true, data: formatEntryForViewer(entry, user.id, todayIst) };
   } catch (error) {
     return {
       success: false,
@@ -180,9 +266,7 @@ export async function createEntry(data: {
 }
 
 /**
- * Updates an existing diary entry.
- * @param id - Entry ID to update
- * @param data - Partial entry data to update. Images is an array of image IDs to keep.
+ * Updates an existing diary entry (and optional Time Capsule unlockDate).
  */
 export async function updateEntry(
   id: number,
@@ -193,13 +277,16 @@ export async function updateEntry(
     weather: string;
     images: number[];
     voiceNote: number | null;
+    unlockDate: string | null;
   }>
 ): Promise<UpdateEntryResult> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
-    // Verify ownership
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
+
     const existing = await prisma.diaryEntry.findFirst({
       where: { id, userId: user.id },
     });
@@ -208,14 +295,12 @@ export async function updateEntry(
       return { success: false, error: 'Entry not found or access denied' };
     }
 
-    // Build the update payload
     const updateData: Record<string, unknown> = {};
     if (data.title !== undefined) updateData.title = data.title;
     if (data.content !== undefined) updateData.content = data.content;
     if (data.mood !== undefined) updateData.mood = data.mood;
     if (data.weather !== undefined) updateData.weather = data.weather;
 
-    // Handle images: filter existing images to only keep those whose IDs are in the array
     if (data.images !== undefined) {
       let existingImages: Array<{ id: number; url: string; name: string }> = [];
       try {
@@ -227,17 +312,31 @@ export async function updateEntry(
       updateData.images = JSON.stringify(keptImages);
     }
 
-    // Handle voiceNote: if null, clear it; if a number, keep existing voiceNote
     if (data.voiceNote === null) {
       updateData.voiceNote = null;
+    }
+
+    if (data.unlockDate !== undefined) {
+      const cleanUnlock =
+        data.unlockDate && /^\d{4}-\d{2}-\d{2}$/.test(data.unlockDate) ? data.unlockDate : null;
+      if (cleanUnlock) {
+        await prisma.diaryTimeCapsule.upsert({
+          where: { entryId: id },
+          update: { unlockDate: cleanUnlock, notifiedDate: null },
+          create: { entryId: id, unlockDate: cleanUnlock },
+        });
+      } else {
+        await prisma.diaryTimeCapsule.deleteMany({ where: { entryId: id } });
+      }
     }
 
     const entry = await prisma.diaryEntry.update({
       where: { id },
       data: updateData,
+      include: { timeCapsule: true, readReceipt: true },
     });
 
-    return { success: true, data: formatEntry(entry) };
+    return { success: true, data: formatEntryForViewer(entry, user.id, todayIst) };
   } catch (error) {
     return {
       success: false,
@@ -248,12 +347,14 @@ export async function updateEntry(
 
 /**
  * Searches diary entries by keyword (case-insensitive content and title match).
- * @param keyword - Search term to match against entry content or title
  */
 export async function searchEntries(keyword: string): Promise<SearchEntriesResult> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
 
     const entries = await prisma.diaryEntry.findMany({
       where: {
@@ -263,10 +364,14 @@ export async function searchEntries(keyword: string): Promise<SearchEntriesResul
           { title: { contains: keyword, mode: 'insensitive' } },
         ],
       },
+      include: { timeCapsule: true, readReceipt: true },
       orderBy: { date: 'desc' },
     });
 
-    return { success: true, data: entries.map(formatEntry) };
+    return {
+      success: true,
+      data: entries.map((e) => formatEntryForViewer(e, user.id, todayIst)),
+    };
   } catch (error) {
     return {
       success: false,
@@ -276,13 +381,15 @@ export async function searchEntries(keyword: string): Promise<SearchEntriesResul
 }
 
 /**
- * Searches partner's diary entries by keyword (case-insensitive content and title match).
- * @param keyword - Search term to match against partner entry content or title
+ * Searches partner's diary entries by keyword (excludes sealed future time capsules).
  */
 export async function searchPartnerEntries(keyword: string): Promise<SearchEntriesResult> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
 
     const entries = await prisma.diaryEntry.findMany({
       where: {
@@ -292,10 +399,15 @@ export async function searchPartnerEntries(keyword: string): Promise<SearchEntri
           { title: { contains: keyword, mode: 'insensitive' } },
         ],
       },
+      include: { timeCapsule: true, readReceipt: true },
       orderBy: { date: 'desc' },
     });
 
-    return { success: true, data: entries.map(formatEntry) };
+    const visible = entries
+      .filter((e) => !e.timeCapsule || todayIst >= e.timeCapsule.unlockDate)
+      .map((e) => formatEntryForViewer(e, user.id, todayIst));
+
+    return { success: true, data: visible };
   } catch (error) {
     return {
       success: false,
@@ -305,21 +417,26 @@ export async function searchPartnerEntries(keyword: string): Promise<SearchEntri
 }
 
 /**
- * Fetches the partner's diary entries (the OTHER user's entries).
- * This allows one user to read their partner's diary.
+ * Fetches the partner's diary entries (redacts sealed time capsules before unlockDate).
  */
 export async function getPartnerEntries(): Promise<GetEntriesResult> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
-    // Get the OTHER user's entries (not the current user)
+    await ensureDiaryExtensionTables();
+    const todayIst = getIstDateInfo().dateStr;
+
     const partnerEntries = await prisma.diaryEntry.findMany({
       where: { userId: { not: user.id } },
+      include: { timeCapsule: true, readReceipt: true },
       orderBy: { date: 'desc' },
     });
 
-    return { success: true, data: partnerEntries.map(formatEntry) };
+    return {
+      success: true,
+      data: partnerEntries.map((e) => formatEntryForViewer(e, user.id, todayIst)),
+    };
   } catch (error) {
     return {
       success: false,
@@ -330,8 +447,6 @@ export async function getPartnerEntries(): Promise<GetEntriesResult> {
 
 /**
  * Uploads a file (image or audio) to Cloudinary.
- * @param formData - FormData containing the file to upload under 'files' key
- * @returns The uploaded media object with id, URL, and name
  */
 export async function uploadMedia(formData: FormData): Promise<{
   success: boolean;
@@ -355,7 +470,7 @@ export async function uploadMedia(formData: FormData): Promise<{
     return {
       success: true,
       data: {
-        id: Date.now(), // Use timestamp as a unique identifier
+        id: Date.now(),
         url: result.url,
         name: file.name,
       },

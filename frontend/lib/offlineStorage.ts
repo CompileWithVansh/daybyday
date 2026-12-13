@@ -14,6 +14,9 @@ export interface OfflineDiaryEntry {
   isOffline?: boolean;
   syncStatus?: 'synced' | 'pending';
   updatedAt?: string;
+  unlockDate?: string | null;
+  lockedUntil?: string | null;
+  readReceipt?: { seenByName: string; seenAt: string } | null;
 }
 
 export interface SyncQueueItem {
@@ -28,6 +31,7 @@ export interface SyncQueueItem {
     weather: string;
     images?: Array<{ id: number; url: string; name: string }>;
     voiceNote?: { id: number; url: string; name: string } | null;
+    unlockDate?: string | null;
   };
   timestamp: number;
 }
@@ -140,6 +144,7 @@ export function saveOfflineEntry(
       weather: data.weather,
       images: data.images || [],
       voiceNote: data.voiceNote || null,
+      unlockDate: data.unlockDate ?? null,
       isOffline: true,
       syncStatus: 'pending',
       updatedAt: new Date().toISOString(),
@@ -199,6 +204,7 @@ export function saveOfflineEntry(
     weather: data.weather,
     images: data.images || [],
     voiceNote: data.voiceNote || null,
+    unlockDate: data.unlockDate ?? null,
     isOffline: true,
     syncStatus: 'pending',
     updatedAt: new Date().toISOString(),
@@ -255,6 +261,7 @@ export async function syncPendingEntries(): Promise<{
           content: item.data.content,
           mood: item.data.mood,
           weather: item.data.weather,
+          unlockDate: item.data.unlockDate ?? null,
         });
 
         if (res.success && res.data) {
@@ -280,6 +287,7 @@ export async function syncPendingEntries(): Promise<{
           content: item.data.content,
           mood: item.data.mood,
           weather: item.data.weather,
+          unlockDate: item.data.unlockDate ?? null,
         });
 
         if (res.success && res.data) {

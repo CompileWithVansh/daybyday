@@ -26,6 +26,9 @@ model User {
   photos              Photo[]
   calendarEvents      CalendarEvent[]
   pushSubscriptions   PushSubscription[]
+  meetPlans           MeetPlanItem[]
+  diaryReactions      DiaryReaction[]
+  diaryReplies        DiaryReply[]
 }
 
 model MeetingDate {
@@ -63,6 +66,11 @@ model DiaryEntry {
   userId    Int
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  reactions   DiaryReaction[]
+  replies     DiaryReply[]
+  timeCapsule DiaryTimeCapsule?
+  readReceipt DiaryReadReceipt?
 }
 
 model Photo {
@@ -141,5 +149,57 @@ model PushSubscription {
 model PushDispatchLog {
   key    String   @id
   sentAt DateTime @default(now())
+}
+
+model MeetPlanItem {
+  id          Int      @id @default(autoincrement())
+  text        String
+  category    String   @default("Idea")
+  completed   Boolean  @default(false)
+  createdBy   User     @relation(fields: [createdById], references: [id])
+  createdById Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model DiaryReaction {
+  id        Int        @id @default(autoincrement())
+  entry     DiaryEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entryId   Int
+  user      User       @relation(fields: [userId], references: [id])
+  userId    Int
+  emoji     String
+  createdAt DateTime   @default(now())
+
+  @@unique([entryId, userId, emoji])
+}
+
+model DiaryReply {
+  id        Int        @id @default(autoincrement())
+  entry     DiaryEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entryId   Int
+  user      User       @relation(fields: [userId], references: [id])
+  userId    Int
+  message   String
+  createdAt DateTime   @default(now())
+}
+
+model DiaryTimeCapsule {
+  id           Int        @id @default(autoincrement())
+  entry        DiaryEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entryId      Int        @unique
+  unlockDate   String     // "YYYY-MM-DD"
+  notifiedDate String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+}
+
+model DiaryReadReceipt {
+  id         Int        @id @default(autoincrement())
+  entry      DiaryEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entryId    Int        @unique
+  seenById   Int
+  seenByName String
+  seenAt     DateTime   @default(now())
 }
 

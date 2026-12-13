@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma';
 import {
   ensureAppSettingTable,
   ensureCalendarEventTable,
+  ensureDiaryExtensionTables,
   ensurePushTables,
 } from '@/lib/app-setting';
 import { getIstDateInfo, formatEventTime } from '@/lib/calendar-events';
@@ -52,6 +53,7 @@ export async function GET(req: NextRequest) {
     await Promise.all([
       ensureAppSettingTable(),
       ensureCalendarEventTable(),
+      ensureDiaryExtensionTables(),
       ensurePushTables(),
     ]);
 
@@ -65,6 +67,7 @@ export async function GET(req: NextRequest) {
 
     let sentEvents = 0;
     let sentScheduled = 0;
+    let sentCapsules = 0;
 
     // 1. Check Calendar Events due today (including yearly recurring events)
     const allEvents = await prisma.calendarEvent.findMany({
@@ -268,6 +271,44 @@ export async function GET(req: NextRequest) {
           sentScheduled += r.sent;
         }
       }
+
+      // 3. Time Capsule Unlock notifications (once per capsule at >= 8:00 AM IST)
+      if (ist.hours >= 8) {
+        const dueCapsules = await prisma.diaryTimeCapsule.findMany({
+          where: {
+            unlockDate: { lte: ist.dateStr },
+            notifiedDate: null,
+          },
+          include: {
+            entry: {
+              include: {
+                user: { select: { displayName: true } },
+              },
+            },
+          },
+        });
+
+        for (const capsule of dueCapsules) {
+          const senderName = capsule.entry.user?.displayName || 'Your partner';
+          const titleText = capsule.entry.title
+            ? `"${capsule.entry.title}" is now open!`
+            : `A sealed letter from ${senderName} just unlocked!`;
+          const r = await sendWebPush({
+            excludeUserId: capsule.entry.userId,
+            payload: {
+              title: '💌 Time Capsule Unlocked!',
+              body: `${senderName}: ${titleText}`,
+              url: `/diary/${capsule.entryId}?readonly=true`,
+              tag: `capsule-${capsule.entryId}`,
+            },
+          });
+          sentCapsules += r.sent;
+          await prisma.diaryTimeCapsule.update({
+            where: { id: capsule.id },
+            data: { notifiedDate: ist.dateStr },
+          });
+        }
+      }
     }
 
     return NextResponse.json({
@@ -276,6 +317,7 @@ export async function GET(req: NextRequest) {
       notificationsEnabled,
       sentEvents,
       sentScheduled,
+      sentCapsules,
     });
   } catch (error) {
     console.error('Cron notifications error:', error);

@@ -4,8 +4,19 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createEntry, updateEntry, getEntryById, uploadMedia } from '@/actions/diary.actions';
+import {
+  getDiaryInteractions,
+  toggleDiaryReaction,
+  addDiaryReply,
+  DiaryReactionSummary,
+  DiaryReplyItem,
+} from '@/actions/diary-interactions.actions';
 import { getCachedEntries, getCachedPartnerEntries, saveOfflineEntry } from '@/lib/offlineStorage';
+import { getIstDateInfo } from '@/lib/calendar-events';
 import { formatDateISO } from '@/lib/utils';
+
+const DRAFT_STORAGE_KEY = 'daybyday_diary_draft_new';
+const REACTION_EMOJIS = ['❤️', '🥹', '😂', '🤗', '✨'];
 
 interface ExistingEntry {
   id: number | string;
@@ -15,6 +26,9 @@ interface ExistingEntry {
   weather: string;
   images: Array<{ id: number; url: string; name: string }>;
   voiceNote: { id: number; url: string; name: string } | null;
+  unlockDate?: string | null;
+  lockedUntil?: string | null;
+  readReceipt?: { seenByName: string; seenAt: string } | null;
   isOffline?: boolean;
 }
 
@@ -59,6 +73,17 @@ export default function DiaryEntryPage() {
   const [successMsg, setSuccessMsg] = useState('Saved with love! 💕');
   const [isOffline, setIsOffline] = useState(false);
 
+  // Time Capsule & Read Receipt & Draft & Interactions state
+  const [unlockDate, setUnlockDate] = useState('');
+  const [lockedUntil, setLockedUntil] = useState<string | null>(null);
+  const [readReceipt, setReadReceipt] = useState<{ seenByName: string; seenAt: string } | null>(null);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const draftHydratedRef = useRef(false);
+  const [reactions, setReactions] = useState<DiaryReactionSummary[]>([]);
+  const [replies, setReplies] = useState<DiaryReplyItem[]>([]);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+
   // Image upload state
   const [uploadedImages, setUploadedImages] = useState<Array<{ id: number; url: string; name: string }>>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -87,6 +112,76 @@ export default function DiaryEntryPage() {
     };
   }, []);
 
+  // Restore unsaved new-entry draft automatically (#8 Auto-Draft Recovery)
+  useEffect(() => {
+    if (!isNew || isReadonly || typeof window === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          (parsed.title || parsed.content || parsed.mood || parsed.weather || parsed.unlockDate)
+        ) {
+          if (parsed.title) setTitle(parsed.title);
+          if (parsed.content) setContent(parsed.content);
+          if (parsed.mood) setMood(parsed.mood);
+          if (parsed.weather) setWeather(parsed.weather);
+          if (parsed.date) setDate(parsed.date);
+          if (parsed.unlockDate) setUnlockDate(parsed.unlockDate);
+          setDraftRestored(true);
+        }
+      }
+    } catch {
+      // Ignore corrupted localStorage draft
+    }
+    draftHydratedRef.current = true;
+  }, [isNew, isReadonly]);
+
+  // Auto-save new-entry draft debounced every 500ms
+  useEffect(() => {
+    if (!isNew || isReadonly || existingEntry || !draftHydratedRef.current) return;
+    if (typeof window === 'undefined') return;
+
+    const timer = setTimeout(() => {
+      try {
+        const hasContent = Boolean(title.trim() || content.trim() || mood || weather || unlockDate);
+        if (!hasContent) {
+          localStorage.removeItem(DRAFT_STORAGE_KEY);
+        } else {
+          localStorage.setItem(
+            DRAFT_STORAGE_KEY,
+            JSON.stringify({ title, content, mood, weather, date, unlockDate })
+          );
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 500);
+
+    return () => clearTimeout(timer);
+  }, [isNew, isReadonly, existingEntry, title, content, mood, weather, date, unlockDate]);
+
+  const clearDraftStorage = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+    setDraftRestored(false);
+  };
+
+  const handleDiscardDraft = () => {
+    clearDraftStorage();
+    setTitle('');
+    setContent('');
+    setMood('');
+    setWeather('');
+    setUnlockDate('');
+    setDate(formatDateISO(new Date()));
+  };
+
   // Load existing entry by ID (handles both offline and server entries)
   useEffect(() => {
     if (isNew) return;
@@ -108,6 +203,9 @@ export default function DiaryEntryPage() {
           weather: localMatch.weather || '',
           images: localMatch.images || [],
           voiceNote: localMatch.voiceNote || null,
+          unlockDate: localMatch.unlockDate || null,
+          lockedUntil: localMatch.lockedUntil || null,
+          readReceipt: localMatch.readReceipt || null,
           isOffline: localMatch.isOffline,
         });
         setTitle(localMatch.title || '');
@@ -117,20 +215,30 @@ export default function DiaryEntryPage() {
         setDate(localMatch.date);
         setUploadedImages(localMatch.images || []);
         setVoiceNote(localMatch.voiceNote || null);
+        setUnlockDate(localMatch.unlockDate || '');
+        setLockedUntil(localMatch.lockedUntil || null);
+        setReadReceipt(localMatch.readReceipt || null);
         setLoading(false);
-        return;
+
+        if (localMatch.isOffline) {
+          return;
+        }
       }
 
       const entryId = parseInt(idParam, 10);
       if (isNaN(entryId)) {
-        setError('Entry not found');
-        setLoading(false);
+        if (!localMatch) {
+          setError('Entry not found');
+          setLoading(false);
+        }
         return;
       }
 
       if (typeof window !== 'undefined' && !navigator.onLine) {
-        setError('Entry not available offline');
-        setLoading(false);
+        if (!localMatch) {
+          setError('Entry not available offline');
+          setLoading(false);
+        }
         return;
       }
 
@@ -146,6 +254,9 @@ export default function DiaryEntryPage() {
             weather: entry.weather,
             images: entry.images || [],
             voiceNote: entry.voiceNote || null,
+            unlockDate: entry.unlockDate || null,
+            lockedUntil: entry.lockedUntil || null,
+            readReceipt: entry.readReceipt || null,
           });
           setTitle(entry.title || '');
           setContent(entry.content || '');
@@ -154,11 +265,25 @@ export default function DiaryEntryPage() {
           setDate(entry.date);
           setUploadedImages(entry.images || []);
           setVoiceNote(entry.voiceNote || null);
-        } else {
+          setUnlockDate(entry.unlockDate || '');
+          setLockedUntil(entry.lockedUntil || null);
+          setReadReceipt(entry.readReceipt || null);
+
+          if (!entry.lockedUntil) {
+            const inter = await getDiaryInteractions(entryId);
+            if (inter.success) {
+              setReactions(inter.reactions || []);
+              setReplies(inter.replies || []);
+              if (inter.readReceipt) setReadReceipt(inter.readReceipt);
+            }
+          }
+        } else if (!localMatch) {
           setError(result.error || 'Entry not found');
         }
       } catch {
-        setError('Could not load entry');
+        if (!localMatch) {
+          setError('Could not load entry');
+        }
       }
       setLoading(false);
     }
@@ -289,10 +414,12 @@ export default function DiaryEntryPage() {
           weather,
           images: uploadedImages,
           voiceNote,
+          unlockDate: unlockDate || null,
         },
         existingEntry ? existingEntry.id : undefined
       );
 
+      clearDraftStorage();
       setExistingEntry({
         id: saved.id,
         title: saved.title,
@@ -301,6 +428,7 @@ export default function DiaryEntryPage() {
         weather: saved.weather,
         images: saved.images || [],
         voiceNote: saved.voiceNote || null,
+        unlockDate: unlockDate || null,
         isOffline: true,
       });
 
@@ -328,10 +456,12 @@ export default function DiaryEntryPage() {
             content,
             mood,
             weather,
+            unlockDate: unlockDate || null,
             user: 0,
           });
 
           if (result.success && result.data) {
+            clearDraftStorage();
             setExistingEntry({
               id: result.data.id,
               title: result.data.title,
@@ -340,11 +470,12 @@ export default function DiaryEntryPage() {
               weather: result.data.weather,
               images: result.data.images || [],
               voiceNote: result.data.voiceNote || null,
+              unlockDate: result.data.unlockDate || null,
               isOffline: false,
             });
             window.history.replaceState(null, '', `/diary/${result.data.id}`);
             saveOfflineEntry(
-              { date, title, content, mood, weather, images: uploadedImages, voiceNote },
+              { date, title, content, mood, weather, images: uploadedImages, voiceNote, unlockDate: result.data.unlockDate || null },
               result.data.id
             );
             setSuccessMsg('Saved with love! 💕');
@@ -353,7 +484,7 @@ export default function DiaryEntryPage() {
           } else {
             // Save offline
             saveOfflineEntry(
-              { date, title, content, mood, weather, images: uploadedImages, voiceNote },
+              { date, title, content, mood, weather, images: uploadedImages, voiceNote, unlockDate: unlockDate || null },
               existingEntry.id
             );
             setSuccessMsg('Saved offline! Will sync automatically. 💕');
@@ -369,17 +500,19 @@ export default function DiaryEntryPage() {
             weather,
             images: uploadedImages.map((img) => img.id),
             voiceNote: voiceNote?.id || null,
+            unlockDate: unlockDate || null,
           });
 
           if (!result.success) {
             saveOfflineEntry(
-              { date, title, content, mood, weather, images: uploadedImages, voiceNote },
+              { date, title, content, mood, weather, images: uploadedImages, voiceNote, unlockDate: unlockDate || null },
               existingEntry.id
             );
             setSuccessMsg('Saved offline! Will sync when connected. 💕');
             setSuccess(true);
             setTimeout(() => setSuccess(false), 3000);
           } else {
+            clearDraftStorage();
             setSuccessMsg('Saved with love! 💕');
             setSuccess(true);
             setTimeout(() => setSuccess(false), 3000);
@@ -393,6 +526,7 @@ export default function DiaryEntryPage() {
           content,
           mood,
           weather,
+          unlockDate: unlockDate || null,
           user: 0,
         });
 
@@ -406,7 +540,9 @@ export default function DiaryEntryPage() {
             weather,
             images: uploadedImages,
             voiceNote,
+            unlockDate: unlockDate || null,
           });
+          clearDraftStorage();
           setExistingEntry({
             id: saved.id,
             title: saved.title,
@@ -415,6 +551,7 @@ export default function DiaryEntryPage() {
             weather: saved.weather,
             images: saved.images || [],
             voiceNote: saved.voiceNote || null,
+            unlockDate: unlockDate || null,
             isOffline: true,
           });
           window.history.replaceState(null, '', `/diary/${saved.id}`);
@@ -422,6 +559,7 @@ export default function DiaryEntryPage() {
           setSuccess(true);
           setTimeout(() => setSuccess(false), 3500);
         } else {
+          clearDraftStorage();
           setSuccessMsg('Saved with love! 💕');
           setSuccess(true);
           if (result.data) {
@@ -433,6 +571,7 @@ export default function DiaryEntryPage() {
               weather: result.data.weather,
               images: result.data.images || [],
               voiceNote: result.data.voiceNote || null,
+              unlockDate: result.data.unlockDate || null,
               isOffline: false,
             });
             window.history.replaceState(null, '', `/diary/${result.data.id}`);
@@ -443,9 +582,10 @@ export default function DiaryEntryPage() {
     } catch {
       // Uncaught exception (e.g. lost connection mid-flight) -> save offline
       const saved = saveOfflineEntry(
-        { date, title, content, mood, weather, images: uploadedImages, voiceNote },
+        { date, title, content, mood, weather, images: uploadedImages, voiceNote, unlockDate: unlockDate || null },
         existingEntry ? existingEntry.id : undefined
       );
+      clearDraftStorage();
       setExistingEntry({
         id: saved.id,
         title: saved.title,
@@ -454,6 +594,7 @@ export default function DiaryEntryPage() {
         weather: saved.weather,
         images: saved.images || [],
         voiceNote: saved.voiceNote || null,
+        unlockDate: unlockDate || null,
         isOffline: true,
       });
       setSuccessMsg('Saved offline! Will sync when connected. 💕');
@@ -462,6 +603,57 @@ export default function DiaryEntryPage() {
     }
 
     setSaving(false);
+  };
+
+  const handleToggleReaction = async (emoji: string) => {
+    if (!existingEntry || typeof existingEntry.id !== 'number' || isOffline) return;
+    const entryId = existingEntry.id;
+
+    setReactions((prev) => {
+      const existing = prev.find((r) => r.emoji === emoji);
+      if (existing) {
+        if (existing.byMe) {
+          const nextCount = existing.count - 1;
+          return nextCount <= 0
+            ? prev.filter((r) => r.emoji !== emoji)
+            : prev.map((r) =>
+                r.emoji === emoji ? { ...r, count: nextCount, byMe: false } : r
+              );
+        }
+        return prev.map((r) =>
+          r.emoji === emoji ? { ...r, count: r.count + 1, byMe: true } : r
+        );
+      }
+      return [...prev, { emoji, count: 1, byMe: true, names: ['You'] }];
+    });
+
+    const res = await toggleDiaryReaction(entryId, emoji);
+    if (res.success) {
+      const inter = await getDiaryInteractions(entryId);
+      if (inter.success && inter.reactions) {
+        setReactions(inter.reactions);
+      }
+    }
+  };
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!existingEntry || typeof existingEntry.id !== 'number' || isOffline) return;
+    const msg = replyText.trim();
+    if (!msg || sendingReply) return;
+
+    setSendingReply(true);
+    const res = await addDiaryReply(existingEntry.id, msg);
+    if (res.success) {
+      setReplyText('');
+      const inter = await getDiaryInteractions(existingEntry.id);
+      if (inter.success && inter.replies) {
+        setReplies(inter.replies);
+      }
+    } else {
+      setError(res.error || 'Could not send P.S. note');
+    }
+    setSendingReply(false);
   };
 
   if (loading) {
@@ -531,13 +723,69 @@ export default function DiaryEntryPage() {
                 Pending Sync ⏳
               </span>
             )}
-            {isReadonly && (
+            {isReadonly ? (
               <span className="text-xs bg-pink-200 text-pink-700 px-3 py-1 rounded-full font-medium">
                 Read Only
               </span>
-            )}
+            ) : readReceipt ? (
+              <span
+                className="text-[11px] bg-emerald-50 border border-emerald-200 text-emerald-700 px-2.5 py-1 rounded-full font-medium"
+                title={`Opened on ${new Date(readReceipt.seenAt).toLocaleString()}`}
+              >
+                ✓ Seen by {readReceipt.seenByName} 💕
+              </span>
+            ) : null}
           </div>
         </div>
+
+        {/* Auto-Draft Restored Banner (#8) */}
+        {!isReadonly && isNew && draftRestored && (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+            <span>✨ Unsaved draft recovered automatically</span>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-medium text-amber-700 hover:bg-amber-100"
+            >
+              Discard
+            </button>
+          </div>
+        )}
+
+        {/* Sealed Time Capsule View (#4) */}
+        {isReadonly && lockedUntil ? (
+          <div className="bg-white/90 border border-pink-200 rounded-3xl p-6 text-center space-y-4 shadow-md my-6">
+            <div className="text-5xl">💌🔒</div>
+            <div className="space-y-1">
+              <h2 className="font-cursive text-2xl text-pink-700">
+                {title || 'A sealed letter for you'}
+              </h2>
+              <p className="text-xs text-pink-400">From your partner, sealed with love</p>
+            </div>
+            <div className="bg-pink-50 border border-pink-100 rounded-2xl p-4 space-y-1">
+              <p className="text-sm font-semibold text-pink-700">
+                Opens on{' '}
+                {new Date(lockedUntil + 'T00:00:00').toLocaleDateString('en-US', {
+                  weekday: 'short',
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric',
+                })}
+              </p>
+              <p className="text-xs text-pink-500">
+                You&apos;ll get a lock-screen notification at 8:00 AM IST when it unlocks! ✨
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => router.push('/diary')}
+              className="px-6 py-2.5 bg-gradient-to-r from-pink-400 to-pink-500 text-white text-sm font-semibold rounded-xl shadow"
+            >
+              Back to Diary
+            </button>
+          </div>
+        ) : (
+        <>
 
         {/* Beautiful date header */}
         <motion.div
@@ -853,6 +1101,123 @@ export default function DiaryEntryPage() {
           )}
         </AnimatePresence>
 
+        {/* Time Capsule Unlock Date Picker (#4) - author only */}
+        {!isReadonly && (
+          <div className="bg-white/85 border border-pink-100 rounded-2xl p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-pink-700 flex items-center gap-1.5">
+                <span>💌</span> Seal as Time Capsule (optional)
+              </label>
+              {unlockDate && (
+                <button
+                  type="button"
+                  onClick={() => setUnlockDate('')}
+                  className="text-xs text-pink-400 hover:text-pink-600 font-medium"
+                >
+                  Unseal
+                </button>
+              )}
+            </div>
+            <input
+              type="date"
+              value={unlockDate}
+              min={getIstDateInfo().dateStr}
+              onChange={(e) => setUnlockDate(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-pink-50/60 border border-pink-200 rounded-xl text-pink-800 outline-none focus:border-pink-400"
+              aria-label="Time capsule unlock date"
+            />
+            {unlockDate && (
+              <p className="text-[11px] text-pink-500">
+                🔒 Your partner won&apos;t be able to read this until{' '}
+                <strong>{unlockDate}</strong> (8:00 AM IST push alert).
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Reactions & P.S. Replies (#3) - saved online entries only */}
+        {!isNew && existingEntry && typeof existingEntry.id === 'number' && !existingEntry.isOffline && (
+          <div className="bg-white/90 border border-pink-100 rounded-2xl p-4 space-y-3 shadow-sm">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-pink-700">Reactions</p>
+              <div className="flex flex-wrap gap-2">
+                {REACTION_EMOJIS.map((emoji) => {
+                  const summary = reactions.find((r) => r.emoji === emoji);
+                  const active = summary?.byMe;
+                  const count = summary?.count || 0;
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => handleToggleReaction(emoji)}
+                      disabled={isOffline}
+                      className={`px-3 py-1.5 rounded-full text-sm flex items-center gap-1.5 transition-all active:scale-95 ${
+                        active
+                          ? 'bg-pink-500 text-white shadow-sm'
+                          : 'bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200'
+                      }`}
+                    >
+                      <span>{emoji}</span>
+                      {count > 0 && <span className="text-xs font-semibold">{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="border-t border-pink-100 pt-3 space-y-2.5">
+              <p className="text-xs font-semibold text-pink-700">
+                P.S. Notes {replies.length > 0 ? `(${replies.length})` : ''}
+              </p>
+
+              {replies.length > 0 && (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {replies.map((rep) => (
+                    <div
+                      key={rep.id}
+                      className={`p-2.5 rounded-xl text-sm ${
+                        rep.isMine
+                          ? 'bg-pink-50 border border-pink-100 text-pink-900'
+                          : 'bg-rose-50/70 border border-rose-100 text-rose-900'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-pink-500 mb-0.5">
+                        <span className="font-semibold">{rep.authorName}</span>
+                        <span>
+                          {new Date(rep.createdAt).toLocaleDateString('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </span>
+                      </div>
+                      <p className="text-sm leading-snug">{rep.message}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleSendReply} className="flex gap-2">
+                <input
+                  type="text"
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  maxLength={280}
+                  disabled={sendingReply || isOffline}
+                  placeholder={isOffline ? 'Online needed to send P.S.' : 'Add a short P.S. note...'}
+                  className="flex-1 px-3 py-2 text-sm bg-pink-50/50 border border-pink-200 rounded-xl text-pink-900 placeholder:text-pink-300 outline-none focus:border-pink-400"
+                />
+                <button
+                  type="submit"
+                  disabled={!replyText.trim() || sendingReply || isOffline}
+                  className="px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
+                >
+                  {sendingReply ? '...' : 'Send 💌'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
         {/* Save Button */}
         {!isReadonly && (
           <motion.button
@@ -873,6 +1238,8 @@ export default function DiaryEntryPage() {
             )}
             {saving ? 'Saving...' : isOffline ? 'Save Offline (Auto-Sync)' : 'Save with love'}
           </motion.button>
+        )}
+        </>
         )}
       </div>
     </div>
