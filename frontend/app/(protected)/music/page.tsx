@@ -35,6 +35,7 @@ interface YTPlayerInstance {
   mute: () => void;
   unMute: () => void;
   isMuted: () => boolean;
+  setVolume: (vol: number) => void;
   destroy: () => void;
 }
 
@@ -51,14 +52,10 @@ declare global {
           events?: {
             onReady?: () => void;
             onStateChange?: (e: { data: number }) => void;
+            onError?: (e: { data: number }) => void;
           };
         }
       ) => YTPlayerInstance;
-      PlayerState?: {
-        ENDED: number;
-        PLAYING: number;
-        PAUSED: number;
-      };
     };
     onYouTubeIframeAPIReady?: () => void;
     Pusher?: new (key: string, opts: { cluster: string }) => {
@@ -80,16 +77,17 @@ export default function MusicRoomPage() {
   const [pusherActive, setPusherActive] = useState(false);
   const [ytConfigured, setYtConfigured] = useState(false);
 
-  // Sub-tabs: 'chat' | 'playlists'
-  const [roomTab, setRoomTab] = useState<'chat' | 'playlists'>('chat');
+  // Mobile toggle: Playlists (left) first, Chat on the right
+  const [mobileSection, setMobileSection] = useState<'playlists' | 'chat'>('playlists');
 
-  // Player UI state
+  // Player & audio unlock state
   const [ytReady, setYtReady] = useState(false);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [displayPos, setDisplayPos] = useState(0);
   const [displayDuration, setDisplayDuration] = useState(0);
   const [driftSec, setDriftSec] = useState<number | null>(null);
-  const [showVideoBox, setShowVideoBox] = useState(false);
+  const [expandedVideo, setExpandedVideo] = useState(false);
 
   // Inputs
   const [chatInput, setChatInput] = useState('');
@@ -118,7 +116,36 @@ export default function MusicRoomPage() {
 
   const showStatus = useCallback((msg: string) => {
     setFeedback(msg);
-    setTimeout(() => setFeedback(null), 4000);
+    setTimeout(() => setFeedback(null), 5000);
+  }, []);
+
+  // Unlock browser audio context on user tap
+  const unlockAudioOnGesture = useCallback(() => {
+    setAudioUnlocked(true);
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        setTimeout(() => ctx.close().catch(() => {}), 300);
+      }
+    } catch {}
+
+    const player = playerRef.current;
+    if (player && ytReadyRef.current) {
+      try {
+        player.unMute();
+        player.setVolume(100);
+        if (roomStateRef.current?.isPlaying) {
+          player.playVideo();
+        }
+        setNeedsTapToPlay(false);
+      } catch {}
+    }
   }, []);
 
   // Apply room state onto the YouTube player cleanly with drift threshold (> 1.5s)
@@ -148,6 +175,13 @@ export default function MusicRoomPage() {
 
       if (next.isPlaying) {
         player.loadVideoById({ videoId: next.youtubeVideoId, startSeconds: targetPos });
+        player.unMute();
+        player.setVolume(100);
+        setTimeout(() => {
+          if (playerRef.current && roomStateRef.current?.isPlaying && playerRef.current.getPlayerState() !== 1) {
+            setNeedsTapToPlay(true);
+          }
+        }, 1200);
       } else {
         player.cueVideoById({ videoId: next.youtubeVideoId, startSeconds: targetPos });
       }
@@ -166,12 +200,14 @@ export default function MusicRoomPage() {
       }
       const pState = player.getPlayerState();
       if (next.isPlaying && pState !== 1 && pState !== 3) {
+        player.unMute();
+        player.setVolume(100);
         player.playVideo();
         setTimeout(() => {
           if (playerRef.current && roomStateRef.current?.isPlaying && playerRef.current.getPlayerState() !== 1) {
             setNeedsTapToPlay(true);
           }
-        }, 900);
+        }, 1100);
       } else if (!next.isPlaying && pState === 1) {
         player.pauseVideo();
         setNeedsTapToPlay(false);
@@ -263,7 +299,6 @@ export default function MusicRoomPage() {
             document.body.appendChild(script);
           }
         } else {
-          // Seamless 1.8s polling fallback inside Music Room when Pusher keys are not configured
           pollInterval = setInterval(async () => {
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
             const delta = await pollMusicRoomDelta(lastChatIdRef.current);
@@ -308,7 +343,7 @@ export default function MusicRoomPage() {
     };
   }, [applyRemoteRoomState, refreshPlaylists, showStatus]);
 
-  // Load YouTube IFrame Player API once on /music mount
+  // Load visible YouTube IFrame Player API once mounted (never 0x0 hidden so browsers allow audio)
   useEffect(() => {
     if (loading) return;
 
@@ -318,7 +353,7 @@ export default function MusicRoomPage() {
       if (!el) return;
 
       playerRef.current = new window.YT.Player('yt-sync-player', {
-        height: '180',
+        height: '100%',
         width: '100%',
         videoId: roomStateRef.current?.youtubeVideoId || undefined,
         playerVars: {
@@ -326,6 +361,8 @@ export default function MusicRoomPage() {
           controls: 1,
           playsinline: 1,
           rel: 0,
+          enablejsapi: 1,
+          origin: typeof window !== 'undefined' ? window.location.origin : '',
         },
         events: {
           onReady: () => {
@@ -338,6 +375,7 @@ export default function MusicRoomPage() {
           onStateChange: (event) => {
             if (event.data === 1) {
               setNeedsTapToPlay(false);
+              setAudioUnlocked(true);
             }
             if (event.data === 0 && !suppressEndedRef.current) {
               syncRoomPlayback({
@@ -349,6 +387,16 @@ export default function MusicRoomPage() {
                   applyRemoteRoomState(res.roomState, true);
                 }
               });
+            }
+          },
+          onError: (e) => {
+            if (e.data === 101 || e.data === 150) {
+              showStatus('This YouTube video blocks app playback—paste another YouTube link for it.');
+              if (roomStateRef.current?.activeTrackId) {
+                setLinkingTrackId(roomStateRef.current.activeTrackId);
+              }
+            } else {
+              showStatus(`YouTube player error (${e.data}). Try another link or tap Player.`);
             }
           },
         },
@@ -376,9 +424,9 @@ export default function MusicRoomPage() {
         ytReadyRef.current = false;
       }
     };
-  }, [loading, applyRemoteRoomState]);
+  }, [loading, applyRemoteRoomState, showStatus]);
 
-  // Progress bar & periodic time-drift check while listening together
+  // Progress bar & periodic time-drift check
   useEffect(() => {
     const ticker = setInterval(() => {
       const state = roomStateRef.current;
@@ -417,24 +465,26 @@ export default function MusicRoomPage() {
     return () => clearInterval(ticker);
   }, []);
 
-  // Auto-scroll chat when switching to chat or receiving new messages
   useEffect(() => {
-    if (roomTab === 'chat') {
-      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages.length, roomTab]);
+    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, mobileSection]);
 
   const handleTogglePlayPause = async () => {
+    unlockAudioOnGesture();
     if (!roomState?.youtubeVideoId) return;
     const player = playerRef.current;
     const pos = player && ytReady ? player.getCurrentTime() || 0 : displayPos;
     const dur = player && ytReady ? player.getDuration() || roomState.durationSec : roomState.durationSec;
     const nextAction = roomState.isPlaying ? 'pause' : 'play';
 
-    // Immediate local response
     if (player && ytReady) {
-      if (nextAction === 'play') player.playVideo();
-      else player.pauseVideo();
+      if (nextAction === 'play') {
+        player.unMute();
+        player.setVolume(100);
+        player.playVideo();
+      } else {
+        player.pauseVideo();
+      }
     }
 
     const res = await syncRoomPlayback({
@@ -449,6 +499,7 @@ export default function MusicRoomPage() {
   };
 
   const handleSeek = async (newSec: number) => {
+    unlockAudioOnGesture();
     if (!roomState?.youtubeVideoId) return;
     if (playerRef.current && ytReady) {
       playerRef.current.seekTo(newSec, true);
@@ -466,6 +517,7 @@ export default function MusicRoomPage() {
   };
 
   const handleSkip = async (dir: 'next' | 'prev') => {
+    unlockAudioOnGesture();
     const res = await syncRoomPlayback({
       action: dir,
       positionSec: 0,
@@ -479,13 +531,15 @@ export default function MusicRoomPage() {
   };
 
   const handleForceResync = () => {
+    unlockAudioOnGesture();
     if (!roomStateRef.current) return;
     applyRemoteRoomState(roomStateRef.current, true);
     setNeedsTapToPlay(false);
-    showStatus('Re-synced playback position! 🔄');
+    showStatus('Synced playback & audio! 🔄');
   };
 
   const handlePlayTrack = async (trackId: number) => {
+    unlockAudioOnGesture();
     const res = await playTrackInRoom(trackId, clientIdRef.current);
     if (res.success && res.roomState) {
       applyRemoteRoomState(res.roomState, true);
@@ -510,6 +564,7 @@ export default function MusicRoomPage() {
 
   const handleAttachYouTube = async (e: React.FormEvent) => {
     e.preventDefault();
+    unlockAudioOnGesture();
     if (!linkingTrackId || !attachUrlInput.trim()) return;
     const res = await attachYouTubeToTrack(linkingTrackId, attachUrlInput.trim());
     if (res.success && res.youtubeVideoId) {
@@ -544,6 +599,7 @@ export default function MusicRoomPage() {
 
   const handleSearchOrAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    unlockAudioOnGesture();
     if (!searchOrLinkInput.trim() || searchingTrack) return;
     setSearchingTrack(true);
     try {
@@ -607,8 +663,8 @@ export default function MusicRoomPage() {
       if (res.success) {
         showStatus(
           res.sentCount && res.sentCount > 0
-            ? 'Invite sent to partner lock screen! 🎧'
-            : 'Room ready (partner has push off/unsubscribed).'
+            ? 'Lock-screen invite sent to partner! 🎧'
+            : 'Room open — partner must enable Lock-Screen Notifications in Settings to receive push invites.'
         );
       } else {
         showStatus(res.error || 'Could not send invite.');
@@ -628,454 +684,480 @@ export default function MusicRoomPage() {
 
   return (
     <PageTransition>
-      <div className="p-4 pb-24 max-w-lg mx-auto space-y-4">
-        {/* Top bar */}
-        <div className="flex items-center justify-between gap-2">
-          <Link
-            href="/settings"
-            className="text-pink-600 hover:text-pink-800 text-sm font-semibold flex items-center gap-1"
-          >
-            ← Settings
-          </Link>
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`text-[10px] px-2.5 py-0.5 rounded-full font-semibold border ${
-                pusherActive
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-pink-50 text-pink-700 border-pink-200'
+      {/* Apple Crystal ambient background */}
+      <div className="min-h-screen bg-gradient-to-br from-rose-50 via-pink-50/70 to-sky-50">
+        <div className="p-3 sm:p-4 pb-64 max-w-5xl mx-auto space-y-3">
+          {/* Crystal Top Header */}
+          <div className="flex items-center justify-between gap-2 backdrop-blur-xl bg-white/65 border border-white/80 rounded-2xl px-3.5 py-2.5 shadow-[0_4px_20px_rgba(236,72,153,0.08)]">
+            <Link
+              href="/settings"
+              className="text-pink-600 hover:text-pink-800 text-xs sm:text-sm font-semibold flex items-center gap-1"
+            >
+              ← Settings
+            </Link>
+            <h1 className="text-sm font-bold text-slate-800 tracking-tight">
+              🎧 Our Music Room
+            </h1>
+            <div className="flex items-center gap-1.5">
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
+                  pusherActive
+                    ? 'bg-emerald-500/10 text-emerald-700 border-emerald-300/60'
+                    : 'bg-pink-500/10 text-pink-700 border-pink-300/60'
+                }`}
+              >
+                {pusherActive ? '⚡ Live' : '🔄 Sync'}
+              </span>
+              <button
+                type="button"
+                onClick={handleInvite}
+                disabled={inviting}
+                className="text-[11px] px-2.5 py-1 rounded-full bg-gradient-to-r from-pink-500 to-rose-500 text-white font-semibold shadow-sm active:scale-95 transition-all disabled:opacity-50"
+              >
+                {inviting ? '...' : 'Invite'}
+              </button>
+            </div>
+          </div>
+
+          {/* Audio permission / unlock banner (if browser hasn't had audio gesture yet) */}
+          {!audioUnlocked && (
+            <button
+              type="button"
+              onClick={unlockAudioOnGesture}
+              className="w-full py-2.5 px-4 rounded-2xl backdrop-blur-xl bg-amber-400/20 border border-amber-300/80 text-amber-950 text-xs font-semibold flex items-center justify-center gap-2 shadow-sm hover:bg-amber-400/30 transition-all"
+            >
+              <span>🔊</span>
+              <span>Tap here once to allow browser audio playback on this device</span>
+            </button>
+          )}
+
+          {feedback && (
+            <div className="p-2.5 rounded-2xl backdrop-blur-xl bg-white/80 border border-pink-200 text-xs text-pink-800 text-center font-medium shadow-sm">
+              {feedback}
+            </div>
+          )}
+
+          {/* Mobile Section Switcher: Playlists (Left) | Chat (Right) */}
+          <div className="flex md:hidden backdrop-blur-xl bg-white/60 border border-white/80 p-1 rounded-2xl shadow-sm">
+            <button
+              type="button"
+              onClick={() => setMobileSection('playlists')}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all ${
+                mobileSection === 'playlists'
+                  ? 'bg-white text-pink-700 shadow-sm'
+                  : 'text-slate-500 hover:text-pink-600'
               }`}
             >
-              {pusherActive ? '⚡ Live WebSocket' : '🔄 Live Sync'}
-            </span>
+              🎵 Playlists ({playlists.length})
+            </button>
             <button
               type="button"
-              onClick={handleInvite}
-              disabled={inviting}
-              className="text-[11px] px-2.5 py-1 rounded-full bg-pink-500 text-white font-semibold hover:bg-pink-600 active:scale-95 transition-all disabled:opacity-50"
+              onClick={() => setMobileSection('chat')}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all ${
+                mobileSection === 'chat'
+                  ? 'bg-white text-pink-700 shadow-sm'
+                  : 'text-slate-500 hover:text-pink-600'
+              }`}
             >
-              {inviting ? '...' : 'Invite 🎧'}
+              💬 Live Chat ({messages.length})
             </button>
           </div>
-        </div>
 
-        {/* Now Playing Spotify-style Card */}
-        <div className="bg-gradient-to-br from-rose-950 via-pink-950 to-slate-900 text-white rounded-3xl p-4 shadow-xl space-y-3 border border-pink-900/40">
-          <div className="flex items-center gap-3">
-            <div className="w-14 h-14 rounded-2xl overflow-hidden bg-pink-900/50 shrink-0 flex items-center justify-center border border-white/10">
-              {roomState?.coverUrl ? (
-                <img
-                  src={roomState.coverUrl}
-                  alt={roomState.trackTitle}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span className="text-2xl">🎵</span>
-              )}
-            </div>
+          {/* Main Split Layout: Playlists on Left, Chat on Right */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
+            {/* LEFT COLUMN: Playlists & Song Import */}
+            <div
+              className={`md:col-span-7 space-y-3 ${
+                mobileSection === 'playlists' ? 'block' : 'hidden md:block'
+              }`}
+            >
+              {/* Search / Paste YouTube link */}
+              <form
+                onSubmit={handleSearchOrAdd}
+                className="backdrop-blur-xl bg-white/70 border border-white/90 rounded-2xl p-3 space-y-2 shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
+              >
+                <label className="text-xs font-bold text-slate-800 block">
+                  🔍 {ytConfigured ? 'Search Song or Paste YouTube Link' : 'Play via YouTube / YT Music Link'}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={searchOrLinkInput}
+                    onChange={(e) => setSearchOrLinkInput(e.target.value)}
+                    placeholder={
+                      ytConfigured
+                        ? 'Song name or https://youtu.be/...'
+                        : 'Paste YouTube link (youtu.be/...)'
+                    }
+                    className="flex-1 px-3 py-2 text-xs bg-white/80 border border-pink-200/80 rounded-xl text-slate-900 outline-none focus:border-pink-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!searchOrLinkInput.trim() || searchingTrack}
+                    className="px-3.5 py-2 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50 shrink-0 shadow-sm"
+                  >
+                    {searchingTrack ? '...' : 'Play ▶'}
+                  </button>
+                </div>
+              </form>
 
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-bold truncate">
-                {roomState?.trackTitle || 'Nothing playing yet'}
-              </p>
-              <p className="text-xs text-pink-200/80 truncate">
-                {roomState?.trackArtist || 'Import a Spotify playlist or paste a YouTube link'}
-              </p>
-              <div className="flex items-center gap-2 mt-1 text-[10px] text-pink-200/70">
-                {roomState?.updatedByName && <span>Controlled by {roomState.updatedByName}</span>}
-                {driftSec !== null && roomState?.youtubeVideoId && (
-                  <span>• {driftSec <= 1.5 ? '🟢 In Sync' : `⚡ ${driftSec}s drift`}</span>
+              {/* Import Spotify Playlist */}
+              <form
+                onSubmit={handleImportSpotify}
+                className="backdrop-blur-xl bg-white/70 border border-white/90 rounded-2xl p-3 space-y-2 shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
+              >
+                <label className="text-xs font-bold text-slate-800 block">
+                  💚 Import Public Spotify Playlist
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={spotifyUrl}
+                    onChange={(e) => setSpotifyUrl(e.target.value)}
+                    placeholder="https://open.spotify.com/playlist/..."
+                    className="flex-1 px-3 py-2 text-xs bg-white/80 border border-pink-200/80 rounded-xl text-slate-900 outline-none focus:border-pink-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!spotifyUrl.trim() || importingSpotify}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50 shrink-0 shadow-sm"
+                  >
+                    {importingSpotify ? '...' : 'Import'}
+                  </button>
+                </div>
+                {!ytConfigured && (
+                  <p className="text-[11px] text-slate-500">
+                    Add <code>YOUTUBE_API_KEY</code> in Vercel for 1-tap auto-play on imported Spotify songs.
+                  </p>
                 )}
-              </div>
-            </div>
+              </form>
 
-            <button
-              type="button"
-              onClick={() => setShowVideoBox((v) => !v)}
-              className="text-[10px] px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-pink-100 shrink-0"
-            >
-              {showVideoBox ? 'Hide' : 'Player'}
-            </button>
-          </div>
-
-          {/* Embedded YouTube player (collapsed compact by default unless opened or needing tap) */}
-          <div className={showVideoBox || needsTapToPlay ? 'rounded-xl overflow-hidden bg-black/50' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
-            <div id="yt-sync-player" />
-          </div>
-
-          {needsTapToPlay && (
-            <button
-              type="button"
-              onClick={() => {
-                if (playerRef.current) {
-                  playerRef.current.unMute();
-                  playerRef.current.playVideo();
-                }
-                handleForceResync();
-              }}
-              className="w-full py-2 rounded-xl bg-amber-400 text-slate-900 text-xs font-bold shadow animate-pulse"
-            >
-              🔊 Tap here to start &amp; sync audio on this phone
-            </button>
-          )}
-
-          {/* Seek Bar */}
-          {roomState?.youtubeVideoId && (
-            <div className="space-y-1">
-              <input
-                type="range"
-                min={0}
-                max={Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))}
-                value={Math.min(
-                  Math.floor(displayPos),
-                  Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))
-                )}
-                onChange={(e) => handleSeek(Number(e.target.value))}
-                className="w-full accent-pink-400 h-1.5 cursor-pointer"
-                aria-label="Seek track position"
-              />
-              <div className="flex justify-between text-[10px] text-pink-200/75 font-mono">
-                <span>{formatMusicDuration(displayPos)}</span>
-                <span>{formatMusicDuration(displayDuration || roomState.durationSec)}</span>
-              </div>
-            </div>
-          )}
-
-          {/* Transport Controls */}
-          <div className="flex items-center justify-center gap-4 pt-1">
-            <button
-              type="button"
-              onClick={() => handleSkip('prev')}
-              className="p-2 text-pink-200 hover:text-white active:scale-90 transition-all text-lg"
-              aria-label="Previous track"
-            >
-              ⏮️
-            </button>
-            <button
-              type="button"
-              onClick={handleTogglePlayPause}
-              disabled={!roomState?.youtubeVideoId}
-              className="w-12 h-12 rounded-full bg-pink-500 hover:bg-pink-400 text-white font-bold flex items-center justify-center shadow-lg active:scale-95 transition-all disabled:opacity-40 text-lg"
-              aria-label={roomState?.isPlaying ? 'Pause' : 'Play'}
-            >
-              {roomState?.isPlaying ? '⏸' : '▶'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSkip('next')}
-              className="p-2 text-pink-200 hover:text-white active:scale-90 transition-all text-lg"
-              aria-label="Next track"
-            >
-              ⏭️
-            </button>
-            <button
-              type="button"
-              onClick={handleForceResync}
-              disabled={!roomState?.youtubeVideoId}
-              className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-pink-100 disabled:opacity-40"
-            >
-              🔄 Sync
-            </button>
-          </div>
-        </div>
-
-        {feedback && (
-          <div className="p-2.5 rounded-xl bg-pink-50 border border-pink-200 text-xs text-pink-800 text-center font-medium">
-            {feedback}
-          </div>
-        )}
-
-        {/* Sub-Tabs */}
-        <div className="flex bg-pink-50 p-1 rounded-xl border border-pink-100">
-          <button
-            type="button"
-            onClick={() => setRoomTab('chat')}
-            className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-all ${
-              roomTab === 'chat'
-                ? 'bg-white text-pink-700 shadow-sm'
-                : 'text-pink-400 hover:text-pink-600'
-            }`}
-          >
-            💬 Live Chat ({messages.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setRoomTab('playlists')}
-            className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-all ${
-              roomTab === 'playlists'
-                ? 'bg-white text-pink-700 shadow-sm'
-                : 'text-pink-400 hover:text-pink-600'
-            }`}
-          >
-            🎵 Playlists ({playlists.length})
-          </button>
-        </div>
-
-        {/* Tab 1: Rolling Real-Time Chat */}
-        {roomTab === 'chat' ? (
-          <div className="bg-white border border-pink-100 rounded-2xl p-3 shadow-sm space-y-3">
-            <div className="flex items-center justify-between border-b border-pink-50 pb-2">
-              <span className="text-[11px] text-pink-500 font-medium">
-                Auto-keeps last 400 messages
-              </span>
-              {messages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleClearChat}
-                  className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold"
+              {/* Manual YouTube URL Linker for unmatched track */}
+              {linkingTrackId && (
+                <form
+                  onSubmit={handleAttachYouTube}
+                  className="backdrop-blur-xl bg-amber-50/90 border border-amber-200 rounded-2xl p-3 space-y-2"
                 >
-                  Clear Chat 🧹
-                </button>
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold text-amber-900">
+                      Attach YouTube link for this song
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setLinkingTrackId(null)}
+                      className="text-xs text-amber-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={attachUrlInput}
+                      onChange={(e) => setAttachUrlInput(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="flex-1 px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-lg"
+                    >
+                      Save &amp; Play
+                    </button>
+                  </div>
+                </form>
               )}
-            </div>
 
-            <div className="h-72 overflow-y-auto space-y-2 pr-1">
-              {messages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center text-pink-400 text-xs space-y-1">
-                  <span className="text-2xl">💬</span>
-                  <p>No messages yet. Say hi while the song plays!</p>
+              {/* Playlists */}
+              {playlists.length === 0 ? (
+                <div className="text-center py-8 backdrop-blur-xl bg-white/60 rounded-2xl border border-white/80 text-xs text-slate-500">
+                  No playlists yet. Paste a Spotify playlist or YouTube link above!
                 </div>
               ) : (
-                messages.map((m) => {
-                  const isMine = currentUserId !== null && m.senderId === currentUserId;
+                playlists.map((pl) => {
+                  const isOpen = expandedPlaylistId === pl.id;
                   return (
                     <div
-                      key={m.id}
-                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                      key={pl.id}
+                      className="backdrop-blur-xl bg-white/75 border border-white/90 rounded-2xl overflow-hidden shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
                     >
-                      <div
-                        className={`max-w-[82%] px-3 py-2 rounded-2xl text-xs shadow-sm ${
-                          isMine
-                            ? 'bg-pink-500 text-white rounded-br-sm'
-                            : 'bg-pink-50 border border-pink-100 text-pink-900 rounded-bl-sm'
-                        }`}
-                      >
-                        {!isMine && (
-                          <p className="text-[10px] font-bold text-pink-500 mb-0.5">
-                            {m.senderName}
-                          </p>
-                        )}
-                        <p className="leading-relaxed break-words">{m.message}</p>
+                      <div className="flex items-center justify-between p-3 bg-white/50">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedPlaylistId(isOpen ? null : pl.id)}
+                          className="flex items-center gap-3 flex-1 text-left min-w-0"
+                        >
+                          <div className="w-10 h-10 rounded-xl overflow-hidden bg-pink-100 shrink-0 flex items-center justify-center shadow-sm">
+                            {pl.coverUrl ? (
+                              <img src={pl.coverUrl} alt={pl.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <span>🎶</span>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900 truncate">{pl.name}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {pl.tracks.length} tracks • {pl.sourceType === 'spotify' ? 'Spotify' : 'Custom'}
+                            </p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!confirm(`Remove playlist "${pl.name}"?`)) return;
+                            await deleteMusicPlaylist(pl.id);
+                            await refreshPlaylists();
+                          }}
+                          className="text-xs text-slate-400 hover:text-rose-600 px-2 py-1"
+                          aria-label={`Delete playlist ${pl.name}`}
+                        >
+                          🗑️
+                        </button>
                       </div>
+
+                      {isOpen && (
+                        <div className="divide-y divide-pink-100/60 max-h-80 overflow-y-auto">
+                          {pl.tracks.map((track) => {
+                            const isCurrent = roomState?.activeTrackId === track.id;
+                            return (
+                              <button
+                                key={track.id}
+                                type="button"
+                                onClick={() => handlePlayTrack(track.id)}
+                                className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
+                                  isCurrent ? 'bg-pink-500/15' : 'hover:bg-white/70'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p
+                                    className={`text-xs font-semibold truncate ${
+                                      isCurrent ? 'text-pink-700' : 'text-slate-900'
+                                    }`}
+                                  >
+                                    {isCurrent ? '▶ ' : ''}
+                                    {track.title}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {track.artist || 'Unknown artist'}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {track.durationSec ? (
+                                    <span className="text-[10px] text-slate-400 font-mono">
+                                      {formatMusicDuration(track.durationSec)}
+                                    </span>
+                                  ) : null}
+                                  <span className="text-xs">
+                                    {track.youtubeVideoId ? '▶' : ytConfigured ? '✨' : '🔗'}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   );
                 })
               )}
-              <div ref={chatBottomRef} />
             </div>
 
-            <form onSubmit={handleSendChat} className="flex gap-2 pt-1">
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                maxLength={300}
-                placeholder="Type a message..."
-                className="flex-1 px-3 py-2 text-sm bg-pink-50/50 border border-pink-200 rounded-xl text-pink-900 placeholder:text-pink-300 outline-none focus:border-pink-400"
-              />
-              <button
-                type="submit"
-                disabled={!chatInput.trim() || sendingChat}
-                className="px-4 py-2 bg-pink-500 hover:bg-pink-600 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
-              >
-                {sendingChat ? '...' : 'Send'}
-              </button>
-            </form>
-          </div>
-        ) : (
-          /* Tab 2: Spotify Playlist Import & YouTube Quick Add */
-          <div className="space-y-3">
-            {/* Search / Paste YouTube link */}
-            <form
-              onSubmit={handleSearchOrAdd}
-              className="bg-white border border-pink-100 rounded-2xl p-3 space-y-2 shadow-sm"
+            {/* RIGHT COLUMN: Live Rolling Chat */}
+            <div
+              className={`md:col-span-5 ${
+                mobileSection === 'chat' ? 'block' : 'hidden md:block'
+              }`}
             >
-              <label className="text-xs font-bold text-pink-800 block">
-                🔍 {ytConfigured ? 'Search Song or Paste YouTube Link' : 'Play via YouTube / YT Music Link'}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={searchOrLinkInput}
-                  onChange={(e) => setSearchOrLinkInput(e.target.value)}
-                  placeholder={
-                    ytConfigured
-                      ? 'Song name or https://youtu.be/...'
-                      : 'Paste YouTube or YT Music link...'
-                  }
-                  className="flex-1 px-3 py-2 text-xs bg-pink-50/50 border border-pink-200 rounded-xl text-pink-900 outline-none focus:border-pink-400"
-                />
-                <button
-                  type="submit"
-                  disabled={!searchOrLinkInput.trim() || searchingTrack}
-                  className="px-3.5 py-2 bg-pink-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50 shrink-0"
-                >
-                  {searchingTrack ? '...' : 'Play ▶'}
-                </button>
-              </div>
-            </form>
-
-            {/* Import Spotify Playlist */}
-            <form
-              onSubmit={handleImportSpotify}
-              className="bg-white border border-pink-100 rounded-2xl p-3 space-y-2 shadow-sm"
-            >
-              <label className="text-xs font-bold text-pink-800 block">
-                💚 Import Public Spotify Playlist
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={spotifyUrl}
-                  onChange={(e) => setSpotifyUrl(e.target.value)}
-                  placeholder="https://open.spotify.com/playlist/..."
-                  className="flex-1 px-3 py-2 text-xs bg-pink-50/50 border border-pink-200 rounded-xl text-pink-900 outline-none focus:border-pink-400"
-                />
-                <button
-                  type="submit"
-                  disabled={!spotifyUrl.trim() || importingSpotify}
-                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50 shrink-0"
-                >
-                  {importingSpotify ? 'Importing...' : 'Import'}
-                </button>
-              </div>
-              {!ytConfigured && (
-                <p className="text-[11px] text-pink-500">
-                  Tip: Add <code>YOUTUBE_API_KEY</code> in Vercel to auto-match every imported Spotify track on 1 tap!
-                </p>
-              )}
-            </form>
-
-            {/* Manual YouTube Link Fallback for an unmatched track */}
-            {linkingTrackId && (
-              <form
-                onSubmit={handleAttachYouTube}
-                className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2"
-              >
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold text-amber-900">
-                    Paste YouTube URL for this song
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setLinkingTrackId(null)}
-                    className="text-xs text-amber-700"
-                  >
-                    Cancel
-                  </button>
+              <div className="backdrop-blur-xl bg-white/75 border border-white/90 rounded-2xl p-3 shadow-[0_4px_20px_rgba(0,0,0,0.04)] space-y-2.5">
+                <div className="flex items-center justify-between border-b border-pink-100/80 pb-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">💬 Room Chat</p>
+                    <p className="text-[10px] text-slate-500">Rolling 400 messages</p>
+                  </div>
+                  {messages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearChat}
+                      className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold"
+                    >
+                      Clear 🧹
+                    </button>
+                  )}
                 </div>
-                <div className="flex gap-2">
+
+                <div className="h-80 md:h-[26rem] overflow-y-auto space-y-2 pr-1">
+                  {messages.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 text-xs space-y-1">
+                      <span className="text-2xl">💬</span>
+                      <p>No messages yet. Say hi while listening!</p>
+                    </div>
+                  ) : (
+                    messages.map((m) => {
+                      const isMine = currentUserId !== null && m.senderId === currentUserId;
+                      return (
+                        <div
+                          key={m.id}
+                          className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                        >
+                          <div
+                            className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs shadow-sm ${
+                              isMine
+                                ? 'bg-gradient-to-br from-pink-500 to-rose-500 text-white rounded-br-sm'
+                                : 'bg-white/90 border border-pink-100 text-slate-900 rounded-bl-sm'
+                            }`}
+                          >
+                            {!isMine && (
+                              <p className="text-[10px] font-bold text-pink-600 mb-0.5">
+                                {m.senderName}
+                              </p>
+                            )}
+                            <p className="leading-relaxed break-words">{m.message}</p>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={chatBottomRef} />
+                </div>
+
+                <form onSubmit={handleSendChat} className="flex gap-2 pt-1">
                   <input
                     type="text"
-                    value={attachUrlInput}
-                    onChange={(e) => setAttachUrlInput(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=..."
-                    className="flex-1 px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg outline-none"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    maxLength={300}
+                    placeholder="Message while listening..."
+                    className="flex-1 px-3 py-2 text-xs sm:text-sm bg-white/85 border border-pink-200 rounded-xl text-slate-900 placeholder:text-slate-400 outline-none focus:border-pink-400"
                   />
                   <button
                     type="submit"
-                    className="px-3 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-lg"
+                    disabled={!chatInput.trim() || sendingChat}
+                    className="px-4 py-2 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
                   >
-                    Save &amp; Play
+                    {sendingChat ? '...' : 'Send'}
                   </button>
-                </div>
-              </form>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* BOTTOM DOCKED APPLE CRYSTAL PLAYER */}
+        <div className="fixed bottom-16 left-0 right-0 z-40 px-3 pb-2 pointer-events-none">
+          <div className="max-w-3xl mx-auto pointer-events-auto relative overflow-hidden rounded-3xl backdrop-blur-2xl bg-white/75 border border-white/90 shadow-[0_10px_40px_rgba(236,72,153,0.18)] ring-1 ring-pink-200/40 p-3 space-y-2">
+            {/* Specular crystal top sheen */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent" />
+
+            {needsTapToPlay && (
+              <button
+                type="button"
+                onClick={handleForceResync}
+                className="w-full py-2 rounded-2xl bg-amber-400/90 text-slate-950 text-xs font-bold shadow-sm animate-pulse"
+              >
+                🔊 Tap here to start &amp; sync audio
+              </button>
             )}
 
-            {/* Playlist List */}
-            {playlists.length === 0 ? (
-              <div className="text-center py-8 bg-white rounded-2xl border border-pink-100 text-xs text-pink-400">
-                No playlists yet. Paste a Spotify playlist link above!
+            {/* Main Crystal Player Row */}
+            <div className="flex items-center gap-3">
+              {/* Live visible YouTube mini-screen (always visible >= 64x48px so Chrome allows audio!) */}
+              <div
+                className={`relative rounded-2xl overflow-hidden bg-slate-900 shrink-0 shadow-md border border-white/70 transition-all ${
+                  expandedVideo ? 'w-32 h-24' : 'w-16 h-12'
+                }`}
+              >
+                <div id="yt-sync-player" className="w-full h-full" />
               </div>
-            ) : (
-              playlists.map((pl) => {
-                const isOpen = expandedPlaylistId === pl.id;
-                return (
-                  <div
-                    key={pl.id}
-                    className="bg-white border border-pink-100 rounded-2xl overflow-hidden shadow-sm"
-                  >
-                    <div className="flex items-center justify-between p-3 bg-pink-50/40">
-                      <button
-                        type="button"
-                        onClick={() => setExpandedPlaylistId(isOpen ? null : pl.id)}
-                        className="flex items-center gap-3 flex-1 text-left min-w-0"
-                      >
-                        <div className="w-10 h-10 rounded-lg overflow-hidden bg-pink-100 shrink-0 flex items-center justify-center">
-                          {pl.coverUrl ? (
-                            <img src={pl.coverUrl} alt={pl.name} className="w-full h-full object-cover" />
-                          ) : (
-                            <span>🎶</span>
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-pink-900 truncate">{pl.name}</p>
-                          <p className="text-[11px] text-pink-500">
-                            {pl.tracks.length} tracks • {pl.sourceType === 'spotify' ? 'Spotify' : 'Custom'}
-                          </p>
-                        </div>
-                      </button>
 
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!confirm(`Remove playlist "${pl.name}"?`)) return;
-                          await deleteMusicPlaylist(pl.id);
-                          await refreshPlaylists();
-                        }}
-                        className="text-xs text-pink-400 hover:text-rose-600 px-2 py-1"
-                        aria-label={`Delete playlist ${pl.name}`}
-                      >
-                        🗑️
-                      </button>
-                    </div>
+              {/* Song Info */}
+              <div className="flex-1 min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                  {roomState?.trackTitle || 'Pick a song or paste YouTube link'}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {roomState?.trackArtist || 'Nothing playing yet'}
+                </p>
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                  {roomState?.updatedByName && <span>By {roomState.updatedByName}</span>}
+                  {driftSec !== null && roomState?.youtubeVideoId && (
+                    <span className={driftSec <= 1.5 ? 'text-emerald-600 font-semibold' : 'text-amber-600 font-semibold'}>
+                      • {driftSec <= 1.5 ? '● Synced' : `${driftSec}s drift`}
+                    </span>
+                  )}
+                </div>
+              </div>
 
-                    {isOpen && (
-                      <div className="divide-y divide-pink-50 max-h-80 overflow-y-auto">
-                        {pl.tracks.map((track) => {
-                          const isCurrent = roomState?.activeTrackId === track.id;
-                          return (
-                            <button
-                              key={track.id}
-                              type="button"
-                              onClick={() => handlePlayTrack(track.id)}
-                              className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
-                                isCurrent ? 'bg-pink-100/80' : 'hover:bg-pink-50/60'
-                              }`}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p
-                                  className={`text-xs font-semibold truncate ${
-                                    isCurrent ? 'text-pink-700' : 'text-pink-950'
-                                  }`}
-                                >
-                                  {isCurrent ? '▶ ' : ''}
-                                  {track.title}
-                                </p>
-                                <p className="text-[11px] text-pink-500 truncate">
-                                  {track.artist || 'Unknown artist'}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                {track.durationSec ? (
-                                  <span className="text-[10px] text-pink-400 font-mono">
-                                    {formatMusicDuration(track.durationSec)}
-                                  </span>
-                                ) : null}
-                                <span className="text-xs">
-                                  {track.youtubeVideoId ? '▶' : ytConfigured ? '✨' : '🔗'}
-                                </span>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+              {/* Apple Glass Controls */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSkip('prev')}
+                  className="w-8 h-8 rounded-full hover:bg-pink-100/70 flex items-center justify-center text-slate-700 active:scale-90 transition-all text-sm"
+                  aria-label="Previous track"
+                >
+                  ⏮
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTogglePlayPause}
+                  disabled={!roomState?.youtubeVideoId}
+                  className="w-10 h-10 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 text-white flex items-center justify-center shadow-md active:scale-90 transition-all disabled:opacity-40 text-sm"
+                  aria-label={roomState?.isPlaying ? 'Pause' : 'Play'}
+                >
+                  {roomState?.isPlaying ? '⏸' : '▶'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSkip('next')}
+                  className="w-8 h-8 rounded-full hover:bg-pink-100/70 flex items-center justify-center text-slate-700 active:scale-90 transition-all text-sm"
+                  aria-label="Next track"
+                >
+                  ⏭
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandedVideo((v) => !v)}
+                  className="w-8 h-8 rounded-full bg-white/80 border border-pink-100 flex items-center justify-center text-[11px] text-slate-600 active:scale-90"
+                  title="Resize video preview"
+                >
+                  {expandedVideo ? '▾' : '▴'}
+                </button>
+              </div>
+            </div>
+
+            {/* Progress Scrubber + Sync Pill */}
+            {roomState?.youtubeVideoId && (
+              <div className="flex items-center gap-2 px-0.5">
+                <span className="text-[10px] text-slate-500 font-mono w-8">
+                  {formatMusicDuration(displayPos)}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))}
+                  value={Math.min(
+                    Math.floor(displayPos),
+                    Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))
+                  )}
+                  onChange={(e) => handleSeek(Number(e.target.value))}
+                  className="flex-1 accent-pink-500 h-1 cursor-pointer"
+                  aria-label="Seek track position"
+                />
+                <span className="text-[10px] text-slate-500 font-mono w-8 text-right">
+                  {formatMusicDuration(displayDuration || roomState.durationSec)}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleForceResync}
+                  className="text-[10px] px-2 py-0.5 rounded-full bg-pink-500/10 text-pink-700 font-semibold border border-pink-200/70"
+                >
+                  🔄
+                </button>
+              </div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </PageTransition>
   );

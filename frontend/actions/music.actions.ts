@@ -103,7 +103,7 @@ async function resolveYouTubeVideoId(title: string, artist: string): Promise<str
   if (!apiKey) return null;
 
   const query = `${title} ${artist} official audio`.trim();
-  const endpoint = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=1&q=${encodeURIComponent(
+  const endpoint = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=1&q=${encodeURIComponent(
     query
   )}&key=${encodeURIComponent(apiKey)}`;
 
@@ -621,7 +621,7 @@ export async function searchYouTubeAndPlay(
       };
     }
 
-    const endpoint = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=1&q=${encodeURIComponent(
+    const endpoint = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=1&q=${encodeURIComponent(
       trimmed
     )}&key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(endpoint);
