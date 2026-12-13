@@ -5,7 +5,7 @@ import { PinkButton } from '@/components/PinkButton';
 import { PinkCard } from '@/components/PinkCard';
 import { PageTransition } from '@/components/PageTransition';
 import { getMeetingDate, setMeetingDate } from '@/actions/meeting.actions';
-import { logout, getProfile } from '@/actions/auth.actions';
+import { logout, getProfile, getSecurityStatus, updateAccountSecurity } from '@/actions/auth.actions';
 import { getNotificationsEnabled, setNotificationsEnabled } from '@/actions/notification.actions';
 import { usePwaInstall } from '@/lib/usePwaInstall';
 import { getCachedEntries, getSyncQueue, syncPendingEntries } from '@/lib/offlineStorage';
@@ -151,10 +151,13 @@ export default function SettingsPage() {
       {/* Vansh-only Notifications Control */}
       <NotificationControlSection />
 
-      {/* Logout */}
+      {/* Account & Security */}
       <PinkCard>
-        <h2 className="text-lg font-semibold text-pink-800 mb-4">Account</h2>
-        <form action={logout}>
+        <h2 className="text-lg font-semibold text-pink-800 mb-4 flex items-center gap-2">
+          <span>🔐</span> Account &amp; Security
+        </h2>
+        <AccountSecuritySection />
+        <form action={logout} className="mt-4 pt-4 border-t border-pink-100">
           <button
             type="submit"
             className="w-full px-4 py-2.5 rounded-xl border border-pink-300 text-pink-700 font-medium hover:bg-pink-50 transition-colors"
@@ -417,6 +420,176 @@ function NotificationControlSection() {
         </div>
       )}
     </PinkCard>
+  );
+}
+
+function AccountSecuritySection() {
+  const [currentEmail, setCurrentEmail] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [isVansh, setIsVansh] = useState(false);
+  const [hasJwtSecret, setHasJwtSecret] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    Promise.all([getProfile(), getSecurityStatus()])
+      .then(([profile, sec]) => {
+        if (!mounted) return;
+        if (profile) {
+          setCurrentEmail(profile.email);
+          setNewEmail(profile.email);
+          const id = `${profile.username || ''} ${profile.email || ''} ${profile.displayName || ''}`.toLowerCase();
+          setIsVansh(id.includes('vansh'));
+        }
+        if (sec.success) {
+          setHasJwtSecret(sec.hasJwtSecret);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+
+    if (newPassword && newPassword !== confirmPassword) {
+      setFeedback({ type: 'error', text: 'New password and confirmation do not match.' });
+      return;
+    }
+
+    setSaving(true);
+    const res = await updateAccountSecurity({
+      currentPassword,
+      newEmail: newEmail.trim() !== currentEmail ? newEmail.trim() : undefined,
+      newPassword: newPassword || undefined,
+    });
+    setSaving(false);
+
+    if (res.success) {
+      if (res.email) {
+        setCurrentEmail(res.email);
+        setNewEmail(res.email);
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setFeedback({ type: 'success', text: 'Account security details updated!' });
+    } else {
+      setFeedback({ type: 'error', text: res.error || 'Failed to update account details.' });
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {isVansh && hasJwtSecret !== null && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+            hasJwtSecret
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span>{hasJwtSecret ? '🛡️' : '⚠️'}</span>
+          <div>
+            <p className="font-semibold">
+              {hasJwtSecret ? 'Server JWT_SECRET configured' : 'JWT_SECRET not set in Vercel yet'}
+            </p>
+            {!hasJwtSecret && (
+              <p className="text-[11px] mt-0.5 leading-snug">
+                Add <code className="font-mono">JWT_SECRET</code> in Vercel &rarr; Settings &rarr; Environment Variables, then redeploy so we can lock down login tokens.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      <form onSubmit={handleSave} className="space-y-3">
+        <div>
+          <label htmlFor="account-email" className="block text-xs font-medium text-pink-700 mb-1">
+            Account Email
+          </label>
+          <input
+            id="account-email"
+            type="email"
+            value={newEmail}
+            onChange={(e) => setNewEmail(e.target.value)}
+            placeholder="your-real-email@example.com"
+            className="w-full px-3 py-2 border border-pink-200 rounded-lg text-sm text-pink-900 focus:outline-none focus:ring-2 focus:ring-pink-300"
+          />
+        </div>
+
+        <div>
+          <label htmlFor="current-password" className="block text-xs font-medium text-pink-700 mb-1">
+            Current Password (required to save changes)
+          </label>
+          <input
+            id="current-password"
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            placeholder="Enter current password"
+            autoComplete="current-password"
+            className="w-full px-3 py-2 border border-pink-200 rounded-lg text-sm text-pink-900 focus:outline-none focus:ring-2 focus:ring-pink-300"
+          />
+        </div>
+
+        <div>
+          <label htmlFor="new-password" className="block text-xs font-medium text-pink-700 mb-1">
+            New Password (leave blank to keep current)
+          </label>
+          <input
+            id="new-password"
+            type="password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="At least 8 characters"
+            autoComplete="new-password"
+            className="w-full px-3 py-2 border border-pink-200 rounded-lg text-sm text-pink-900 focus:outline-none focus:ring-2 focus:ring-pink-300"
+          />
+        </div>
+
+        {newPassword && (
+          <div>
+            <label htmlFor="confirm-password" className="block text-xs font-medium text-pink-700 mb-1">
+              Confirm New Password
+            </label>
+            <input
+              id="confirm-password"
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Re-enter new password"
+              autoComplete="new-password"
+              className="w-full px-3 py-2 border border-pink-200 rounded-lg text-sm text-pink-900 focus:outline-none focus:ring-2 focus:ring-pink-300"
+            />
+          </div>
+        )}
+
+        <PinkButton type="submit" disabled={saving} className="w-full text-xs py-2.5">
+          {saving ? 'Updating...' : 'Update Email / Password'}
+        </PinkButton>
+
+        {feedback && (
+          <div
+            role="alert"
+            className={`p-2.5 rounded-lg text-xs border ${
+              feedback.type === 'success'
+                ? 'bg-green-50 text-green-700 border-green-200'
+                : 'bg-red-50 text-red-700 border-red-200'
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+      </form>
+    </div>
   );
 }
 

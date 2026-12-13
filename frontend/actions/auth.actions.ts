@@ -2,6 +2,7 @@
 
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { revalidatePath } from 'next/cache';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import prisma from '@/lib/prisma';
@@ -22,9 +23,13 @@ export async function login(
   password: string
 ): Promise<LoginResult> {
   try {
+    const normalized = identifier.trim();
     const user = await prisma.user.findFirst({
       where: {
-        OR: [{ email: identifier }, { username: identifier }],
+        OR: [
+          { email: { equals: normalized, mode: 'insensitive' } },
+          { username: { equals: normalized, mode: 'insensitive' } },
+        ],
       },
     });
 
@@ -77,4 +82,90 @@ export async function getProfile() {
     displayName: user.displayName,
     username: user.username,
   };
+}
+
+export async function getSecurityStatus(): Promise<{
+  success: boolean;
+  hasJwtSecret: boolean;
+}> {
+  const { getCurrentUser } = await import('@/lib/auth');
+  const user = await getCurrentUser();
+  if (!user) return { success: false, hasJwtSecret: false };
+
+  const secret = process.env.JWT_SECRET?.trim();
+  return {
+    success: true,
+    hasJwtSecret: Boolean(secret && secret !== 'your-secret-key'),
+  };
+}
+
+export async function updateAccountSecurity(input: {
+  currentPassword: string;
+  newEmail?: string;
+  newPassword?: string;
+}): Promise<{ success: boolean; error?: string; email?: string }> {
+  try {
+    const { getCurrentUser } = await import('@/lib/auth');
+    const user = await getCurrentUser();
+    if (!user) {
+      return { success: false, error: 'Not authenticated' };
+    }
+
+    if (!input.currentPassword) {
+      return { success: false, error: 'Please enter your current password to confirm.' };
+    }
+
+    const valid = await bcrypt.compare(input.currentPassword, user.password);
+    if (!valid) {
+      return { success: false, error: 'Current password is incorrect.' };
+    }
+
+    const trimmedEmail = input.newEmail?.trim().toLowerCase();
+    const trimmedNewPassword = input.newPassword?.trim();
+
+    if (!trimmedEmail && !trimmedNewPassword) {
+      return { success: false, error: 'Enter a new email or a new password to update.' };
+    }
+
+    const updateData: { email?: string; password?: string } = {};
+
+    if (trimmedEmail && trimmedEmail !== user.email.toLowerCase()) {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(trimmedEmail)) {
+        return { success: false, error: 'Please enter a valid email address.' };
+      }
+      const existing = await prisma.user.findFirst({
+        where: {
+          email: { equals: trimmedEmail, mode: 'insensitive' },
+          NOT: { id: user.id },
+        },
+      });
+      if (existing) {
+        return { success: false, error: 'That email is already used by another account.' };
+      }
+      updateData.email = trimmedEmail;
+    }
+
+    if (trimmedNewPassword) {
+      if (trimmedNewPassword.length < 8) {
+        return { success: false, error: 'New password must be at least 8 characters long.' };
+      }
+      updateData.password = await bcrypt.hash(trimmedNewPassword, 12);
+    }
+
+    if (Object.keys(updateData).length === 0) {
+      return { success: false, error: 'No changes detected.' };
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: updateData,
+    });
+
+    revalidatePath('/settings');
+    return { success: true, email: updated.email };
+  } catch (error) {
+    console.error('Failed to update account security:', error);
+    return { success: false, error: 'Unable to update account settings. Please try again.' };
+  }
 }
