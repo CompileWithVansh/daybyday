@@ -354,8 +354,9 @@ export default function DiaryPage() {
   const completedPlansCount = meetPlans.filter((p) => p.completed).length;
 
   return (
-    <PageTransition>
-      <div className="p-4 pb-24 space-y-4 max-w-lg mx-auto">
+    <>
+      <PageTransition>
+        <div className="p-4 pb-24 space-y-4 max-w-lg mx-auto">
         {/* Header */}
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-bold text-pink-900 font-cursive">Love Diary 📖</h1>
@@ -697,19 +698,21 @@ export default function DiaryPage() {
           </div>
         )}
 
-        {/* FAB - New Entry Button (only on My Diary tab) */}
-        {activeTab === 'mine' && (
-          <div className="fixed bottom-24 right-4 z-40">
-            <PinkButton
-              onClick={handleNewEntry}
-              className="w-14 h-14 rounded-full shadow-xl flex items-center justify-center text-2xl p-0 active:scale-95"
-              aria-label="Create new diary entry"
-            >
-              +
-            </PinkButton>
-          </div>
-        )}
       </div>
-    </PageTransition>
+      </PageTransition>
+
+      {/* FAB - New Entry Button (fixed above bottom navbar on My Diary tab) */}
+      {activeTab === 'mine' && (
+        <div className="fixed bottom-24 right-5 z-40">
+          <PinkButton
+            onClick={handleNewEntry}
+            className="w-14 h-14 rounded-full shadow-xl flex items-center justify-center text-2xl p-0 active:scale-95"
+            aria-label="Create new diary entry"
+          >
+            +
+          </PinkButton>
+        </div>
+      )}
+    </>
   );
 }

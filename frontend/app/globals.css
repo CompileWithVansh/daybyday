@@ -238,15 +238,13 @@
 @keyframes page-enter {
   0% {
     opacity: 0;
-    transform: translateY(4px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
 .animate-page-enter {
-  animation: page-enter 0.12s ease-out forwards;
+  animation: page-enter 0.12s ease-out;
 }
 
