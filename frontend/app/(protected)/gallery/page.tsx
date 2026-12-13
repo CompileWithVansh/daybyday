@@ -416,7 +416,7 @@ export default function GalleryPage() {
         {/* Album creation modal */}
         {showAlbumModal && (
           <div
-            className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+            className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-4"
             onClick={() => setShowAlbumModal(false)}
             role="dialog"
             aria-label="Create album"
@@ -480,7 +480,7 @@ function LightBox({
 }) {
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4"
       onClick={onClose}
       role="dialog"
       aria-label="Photo lightbox"

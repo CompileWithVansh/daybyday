@@ -230,21 +230,21 @@ export default function TimetablePage() {
 
   return (
     <PageTransition>
-      <div className="min-h-screen bg-pink-50/30 pb-20">
+      <div className="min-h-screen bg-pink-50/30 pb-10">
         {/* Sticky Header */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-pink-100 px-4 py-3 shadow-[0_1px_5px_rgba(236,72,153,0.05)]">
-          <div className="max-w-md mx-auto flex items-center justify-between">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-pink-100 px-3 py-3 shadow-[0_1px_5px_rgba(236,72,153,0.05)]">
+          <div className="max-w-md mx-auto flex items-center justify-between gap-2">
             <Link 
               href="/home" 
-              className="flex items-center gap-1 text-pink-500 font-semibold hover:text-pink-600 active:scale-95 transition-all text-sm"
+              className="flex items-center gap-1 text-pink-500 font-semibold hover:text-pink-600 active:scale-95 transition-all text-sm shrink-0"
             >
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-4 h-4">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
               </svg>
               Home
             </Link>
-            <h1 className="text-base font-bold text-pink-900 font-sans">
-              Pakhi&apos;s College Timetable
+            <h1 className="text-sm sm:text-base font-bold text-pink-900 font-sans truncate text-center">
+              Pakhi&apos;s Timetable
             </h1>
             <button
               type="button"
@@ -252,7 +252,7 @@ export default function TimetablePage() {
                 setImportError(null);
                 setShowImportModal(true);
               }}
-              className="px-2.5 py-1.5 rounded-xl bg-pink-50 hover:bg-pink-100 text-pink-600 text-xs font-semibold border border-pink-200 active:scale-95 transition-all"
+              className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl bg-pink-50 hover:bg-pink-100 text-pink-600 text-xs font-semibold border border-pink-200 active:scale-95 transition-all"
             >
               Update JSON
             </button>
@@ -382,8 +382,8 @@ export default function TimetablePage() {
 
         {/* Edit Modal Dialog */}
         {editingSlot && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-pink-900/40 backdrop-blur-sm p-4">
-            <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-xl overflow-hidden animate-slide-up sm:animate-fade-in border border-pink-100">
+          <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-pink-900/40 backdrop-blur-sm p-4">
+            <div className="bg-white w-full max-w-md max-h-[88vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl shadow-xl animate-slide-up sm:animate-fade-in border border-pink-100">
               {/* Modal Header */}
               <div className="px-5 py-4 border-b border-pink-50 bg-pink-50/20 flex items-center justify-between">
                 <div className="text-left">
@@ -540,8 +540,8 @@ export default function TimetablePage() {
 
         {/* Update Timetable via JSON Modal */}
         {showImportModal && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-pink-900/40 backdrop-blur-sm p-4">
-            <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-xl overflow-hidden border border-pink-100">
+          <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-pink-900/40 backdrop-blur-sm p-4">
+            <div className="bg-white w-full max-w-md max-h-[88vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl shadow-xl border border-pink-100">
               <div className="px-5 py-4 border-b border-pink-50 bg-pink-50/20 flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-bold text-pink-900 font-sans">

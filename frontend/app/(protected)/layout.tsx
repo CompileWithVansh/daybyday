@@ -12,7 +12,7 @@ export default async function ProtectedLayout({
   return (
     <ToastProvider>
       <div className="min-h-screen bg-white">
-        <main className="pb-24 safe-bottom">{children}</main>
+        <main style={{ paddingBottom: 'calc(6rem + env(safe-area-inset-bottom))' }}>{children}</main>
         <Navigation />
       </div>
     </ToastProvider>
