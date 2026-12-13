@@ -592,6 +592,174 @@ export async function attachYouTubeToTrack(
   }
 }
 
+export interface YouTubeSearchResultDTO {
+  videoId: string;
+  title: string;
+  artist: string;
+  coverUrl: string;
+}
+
+export async function searchYouTubeTracks(query: string): Promise<{
+  success: boolean;
+  results?: YouTubeSearchResultDTO[];
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    const trimmed = query.trim();
+    if (!trimmed) return { success: false, error: 'Type a song name to search.' };
+
+    const apiKey = (process.env.YOUTUBE_API_KEY || '').trim();
+    if (!apiKey) {
+      return {
+        success: false,
+        error: 'Add YOUTUBE_API_KEY in Vercel to search songs by name (or paste a YouTube link).',
+      };
+    }
+
+    const endpoint = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=6&q=${encodeURIComponent(
+      trimmed
+    )}&key=${encodeURIComponent(apiKey)}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(endpoint, { signal: controller.signal }).finally(() => clearTimeout(timer));
+
+    if (!res.ok) {
+      return { success: false, error: 'YouTube search quota/API error. Try again or paste a link.' };
+    }
+
+    const data = (await res.json()) as {
+      items?: Array<{
+        id?: { videoId?: string };
+        snippet?: { title?: string; channelTitle?: string; thumbnails?: { high?: { url?: string }; medium?: { url?: string } } };
+      }>;
+    };
+
+    const results: YouTubeSearchResultDTO[] = (data.items || [])
+      .filter((item) => Boolean(item.id?.videoId))
+      .map((item) => {
+        const vid = item.id!.videoId!;
+        return {
+          videoId: vid,
+          title: (item.snippet?.title || 'Track').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"'),
+          artist: (item.snippet?.channelTitle || 'YouTube').replace(/ - Topic$/i, ''),
+          coverUrl:
+            item.snippet?.thumbnails?.medium?.url ||
+            item.snippet?.thumbnails?.high?.url ||
+            `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+        };
+      });
+
+    return { success: true, results };
+  } catch (error) {
+    console.error('searchYouTubeTracks error:', error);
+    return { success: false, error: 'Could not search songs right now.' };
+  }
+}
+
+export async function playYouTubeVideoInRoom(input: {
+  videoId: string;
+  title: string;
+  artist: string;
+  coverUrl: string;
+  playlistId?: number | null;
+  saveToPlaylist?: boolean;
+  clientId?: string;
+}): Promise<{
+  success: boolean;
+  roomState?: MusicRoomStateDTO;
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureMusicRoomTables();
+
+    let activeTrackId: number | null = null;
+    let activePlaylistId: number | null = input.playlistId || null;
+
+    if (input.saveToPlaylist) {
+      if (!activePlaylistId) {
+        let customPl = await prisma.musicPlaylist.findFirst({
+          where: { sourceType: 'custom' },
+          orderBy: { id: 'asc' },
+        });
+        if (!customPl) {
+          customPl = await prisma.musicPlaylist.create({
+            data: {
+              name: 'Our Quick Queue 🎧',
+              sourceType: 'custom',
+              coverUrl: input.coverUrl,
+              createdById: user.id,
+            },
+          });
+        }
+        activePlaylistId = customPl.id;
+      }
+
+      const lastTrack = await prisma.musicTrack.findFirst({
+        where: { playlistId: activePlaylistId },
+        orderBy: { position: 'desc' },
+      });
+
+      const createdTrack = await prisma.musicTrack.create({
+        data: {
+          playlistId: activePlaylistId,
+          position: (lastTrack?.position ?? -1) + 1,
+          title: input.title.slice(0, 200),
+          artist: input.artist.slice(0, 120),
+          coverUrl: input.coverUrl,
+          youtubeVideoId: input.videoId,
+        },
+      });
+      activeTrackId = createdTrack.id;
+      await broadcastMusicEvent('playlist-updated', { playlistId: activePlaylistId });
+    }
+
+    const nowMs = BigInt(Date.now());
+    const updatedRoom = await prisma.musicRoomState.upsert({
+      where: { id: 1 },
+      update: {
+        activePlaylistId,
+        activeTrackId,
+        youtubeVideoId: input.videoId,
+        trackTitle: input.title.slice(0, 200),
+        trackArtist: input.artist.slice(0, 120),
+        coverUrl: input.coverUrl,
+        durationSec: 0,
+        isPlaying: true,
+        positionSec: 0,
+        playbackUpdatedAt: nowMs,
+        updatedByName: user.displayName,
+      },
+      create: {
+        id: 1,
+        activePlaylistId,
+        activeTrackId,
+        youtubeVideoId: input.videoId,
+        trackTitle: input.title.slice(0, 200),
+        trackArtist: input.artist.slice(0, 120),
+        coverUrl: input.coverUrl,
+        isPlaying: true,
+        positionSec: 0,
+        playbackUpdatedAt: nowMs,
+        updatedByName: user.displayName,
+      },
+    });
+
+    const dto = serializeRoomState(updatedRoom, input.clientId);
+    await broadcastMusicEvent('playback-sync', dto as unknown as Record<string, unknown>);
+    return { success: true, roomState: dto };
+  } catch (error) {
+    console.error('playYouTubeVideoInRoom error:', error);
+    return { success: false, error: 'Could not play selected song.' };
+  }
+}
+
 export async function searchYouTubeAndPlay(
   query: string,
   clientId?: string

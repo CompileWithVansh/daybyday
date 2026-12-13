@@ -10,7 +10,8 @@ import {
   deleteMusicPlaylist,
   addYouTubeTrackToRoom,
   attachYouTubeToTrack,
-  searchYouTubeAndPlay,
+  searchYouTubeTracks,
+  playYouTubeVideoInRoom,
   playTrackInRoom,
   syncRoomPlayback,
   sendMusicChatMessage,
@@ -19,6 +20,7 @@ import {
   type MusicPlaylistDTO,
   type MusicRoomStateDTO,
   type MusicChatDTO,
+  type YouTubeSearchResultDTO,
 } from '@/actions/music.actions';
 import { computeSyncedPositionSec, formatMusicDuration } from '@/lib/music-helpers';
 import { MUSIC_CHANNEL } from '@/lib/realtime';
@@ -77,8 +79,10 @@ export default function MusicRoomPage() {
   const [pusherActive, setPusherActive] = useState(false);
   const [ytConfigured, setYtConfigured] = useState(false);
 
-  // Mobile toggle: Playlists (left) first, Chat on the right
+  // Mobile switch: Playlists (Left) | Chat (Right)
   const [mobileSection, setMobileSection] = useState<'playlists' | 'chat'>('playlists');
+  // Collapsible tools panel (so screen stays super clean by default)
+  const [openTool, setOpenTool] = useState<'none' | 'search' | 'spotify'>('none');
 
   // Player & audio unlock state
   const [ytReady, setYtReady] = useState(false);
@@ -89,13 +93,14 @@ export default function MusicRoomPage() {
   const [driftSec, setDriftSec] = useState<number | null>(null);
   const [expandedVideo, setExpandedVideo] = useState(false);
 
-  // Inputs
+  // Inputs & Search Results
   const [chatInput, setChatInput] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
   const [spotifyUrl, setSpotifyUrl] = useState('');
   const [importingSpotify, setImportingSpotify] = useState(false);
   const [searchOrLinkInput, setSearchOrLinkInput] = useState('');
   const [searchingTrack, setSearchingTrack] = useState(false);
+  const [searchResults, setSearchResults] = useState<YouTubeSearchResultDTO[]>([]);
   const [linkingTrackId, setLinkingTrackId] = useState<number | null>(null);
   const [attachUrlInput, setAttachUrlInput] = useState('');
   const [inviting, setInviting] = useState(false);
@@ -119,7 +124,6 @@ export default function MusicRoomPage() {
     setTimeout(() => setFeedback(null), 5000);
   }, []);
 
-  // Unlock browser audio context on user tap
   const unlockAudioOnGesture = useCallback(() => {
     setAudioUnlocked(true);
     try {
@@ -148,7 +152,6 @@ export default function MusicRoomPage() {
     }
   }, []);
 
-  // Apply room state onto the YouTube player cleanly with drift threshold (> 1.5s)
   const applyRemoteRoomState = useCallback((next: MusicRoomStateDTO, forceSeek = false) => {
     roomStateRef.current = next;
     setRoomState(next);
@@ -212,9 +215,7 @@ export default function MusicRoomPage() {
         player.pauseVideo();
         setNeedsTapToPlay(false);
       }
-    } catch {
-      // Ignore transient player state errors while cueing
-    }
+    } catch {}
   }, []);
 
   const refreshPlaylists = useCallback(async () => {
@@ -224,7 +225,6 @@ export default function MusicRoomPage() {
     }
   }, []);
 
-  // Load initial snapshot + Pusher WebSocket OR 1.8s polling fallback
   useEffect(() => {
     let mounted = true;
     let pusherClient: { disconnect: () => void } | null = null;
@@ -343,7 +343,6 @@ export default function MusicRoomPage() {
     };
   }, [applyRemoteRoomState, refreshPlaylists, showStatus]);
 
-  // Load visible YouTube IFrame Player API once mounted (never 0x0 hidden so browsers allow audio)
   useEffect(() => {
     if (loading) return;
 
@@ -391,12 +390,12 @@ export default function MusicRoomPage() {
           },
           onError: (e) => {
             if (e.data === 101 || e.data === 150) {
-              showStatus('This YouTube video blocks app playback—paste another YouTube link for it.');
+              showStatus('This upload restricts embedded playback — pick another version from search.');
               if (roomStateRef.current?.activeTrackId) {
                 setLinkingTrackId(roomStateRef.current.activeTrackId);
               }
             } else {
-              showStatus(`YouTube player error (${e.data}). Try another link or tap Player.`);
+              showStatus(`Player error (${e.data}). Tap ▾/▴ or pick another version.`);
             }
           },
         },
@@ -426,7 +425,6 @@ export default function MusicRoomPage() {
     };
   }, [loading, applyRemoteRoomState, showStatus]);
 
-  // Progress bar & periodic time-drift check
   useEffect(() => {
     const ticker = setInterval(() => {
       const state = roomStateRef.current;
@@ -535,7 +533,7 @@ export default function MusicRoomPage() {
     if (!roomStateRef.current) return;
     applyRemoteRoomState(roomStateRef.current, true);
     setNeedsTapToPlay(false);
-    showStatus('Synced playback & audio! 🔄');
+    showStatus('Synced! 🔄');
   };
 
   const handlePlayTrack = async (trackId: number) => {
@@ -556,7 +554,7 @@ export default function MusicRoomPage() {
     } else if (res.needsYoutubeLink) {
       setLinkingTrackId(trackId);
       setAttachUrlInput('');
-      showStatus(res.error || 'Paste a YouTube link for this track.');
+      showStatus(res.error || 'Paste a YouTube link or add YOUTUBE_API_KEY in Vercel.');
     } else {
       showStatus(res.error || 'Could not play track.');
     }
@@ -586,6 +584,7 @@ export default function MusicRoomPage() {
       const res = await importSpotifyPlaylist(spotifyUrl.trim());
       if (res.success && res.playlist) {
         setSpotifyUrl('');
+        setOpenTool('none');
         await refreshPlaylists();
         setExpandedPlaylistId(res.playlist.id);
         showStatus(`Imported "${res.playlist.name}" (${res.playlist.tracks.length} songs)! ✨`);
@@ -600,29 +599,61 @@ export default function MusicRoomPage() {
   const handleSearchOrAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     unlockAudioOnGesture();
-    if (!searchOrLinkInput.trim() || searchingTrack) return;
+    const val = searchOrLinkInput.trim();
+    if (!val || searchingTrack) return;
+
     setSearchingTrack(true);
     try {
-      const val = searchOrLinkInput.trim();
-      const res =
-        val.includes('youtube.com') || val.includes('youtu.be')
-          ? await addYouTubeTrackToRoom({
-              youtubeUrl: val,
-              playlistId: expandedPlaylistId,
-              playImmediately: true,
-              clientId: clientIdRef.current,
-            })
-          : await searchYouTubeAndPlay(val, clientIdRef.current);
+      if (val.includes('youtube.com') || val.includes('youtu.be')) {
+        const res = await addYouTubeTrackToRoom({
+          youtubeUrl: val,
+          playlistId: expandedPlaylistId,
+          playImmediately: true,
+          clientId: clientIdRef.current,
+        });
+        if (res.success && res.roomState) {
+          setSearchOrLinkInput('');
+          setSearchResults([]);
+          setOpenTool('none');
+          applyRemoteRoomState(res.roomState, true);
+          await refreshPlaylists();
+        } else {
+          showStatus(res.error || 'Could not play that link.');
+        }
+        return;
+      }
 
-      if (res.success && res.roomState) {
-        setSearchOrLinkInput('');
-        applyRemoteRoomState(res.roomState, true);
-        await refreshPlaylists();
+      const res = await searchYouTubeTracks(val);
+      if (res.success && res.results) {
+        setSearchResults(res.results);
+        if (res.results.length === 0) {
+          showStatus('No embeddable songs found. Try different keywords.');
+        }
       } else {
-        showStatus(res.error || 'Could not find/add track.');
+        showStatus(res.error || 'Search unavailable.');
       }
     } finally {
       setSearchingTrack(false);
+    }
+  };
+
+  const handlePickSearchResult = async (item: YouTubeSearchResultDTO, saveToQueue: boolean) => {
+    unlockAudioOnGesture();
+    const res = await playYouTubeVideoInRoom({
+      videoId: item.videoId,
+      title: item.title,
+      artist: item.artist,
+      coverUrl: item.coverUrl,
+      playlistId: expandedPlaylistId,
+      saveToPlaylist: saveToQueue,
+      clientId: clientIdRef.current,
+    });
+    if (res.success && res.roomState) {
+      applyRemoteRoomState(res.roomState, true);
+      if (saveToQueue) await refreshPlaylists();
+      showStatus(`Playing "${item.title}"`);
+    } else if (res.error) {
+      showStatus(res.error);
     }
   };
 
@@ -648,7 +679,7 @@ export default function MusicRoomPage() {
   };
 
   const handleClearChat = async () => {
-    if (!confirm('Clear Music Room chat history for both of you?')) return;
+    if (!confirm('Clear Music Room chat history?')) return;
     const res = await clearMusicChat();
     if (res.success) {
       setMessages([]);
@@ -663,8 +694,8 @@ export default function MusicRoomPage() {
       if (res.success) {
         showStatus(
           res.sentCount && res.sentCount > 0
-            ? 'Lock-screen invite sent to partner! 🎧'
-            : 'Room open — partner must enable Lock-Screen Notifications in Settings to receive push invites.'
+            ? 'Lock-screen invite sent! 🎧'
+            : 'Room ready — partner needs Lock-Screen Notifications enabled in Settings.'
         );
       } else {
         showStatus(res.error || 'Could not send invite.');
@@ -676,34 +707,38 @@ export default function MusicRoomPage() {
 
   if (loading) {
     return (
-      <div className="min-h-[60vh] flex items-center justify-center p-4">
-        <p className="text-pink-500 text-sm font-medium">Opening Music Room... 🎧</p>
+      <div className="min-h-screen bg-[#0B0B10] flex items-center justify-center p-4">
+        <p className="text-pink-300 text-sm font-medium">Opening Music Room... 🎧</p>
       </div>
     );
   }
 
   return (
     <PageTransition>
-      {/* Apple Crystal ambient background */}
-      <div className="min-h-screen bg-gradient-to-br from-rose-50 via-pink-50/70 to-sky-50">
-        <div className="p-3 sm:p-4 pb-64 max-w-5xl mx-auto space-y-3">
-          {/* Crystal Top Header */}
-          <div className="flex items-center justify-between gap-2 backdrop-blur-xl bg-white/65 border border-white/80 rounded-2xl px-3.5 py-2.5 shadow-[0_4px_20px_rgba(236,72,153,0.08)]">
+      {/* Dark Apple Crystal Workspace */}
+      <div className="min-h-screen bg-[#0B0B10] text-zinc-100 relative overflow-x-hidden">
+        {/* Ambient Soft Glow */}
+        <div className="pointer-events-none fixed inset-0 overflow-hidden">
+          <div className="absolute -top-24 -left-16 w-72 h-72 rounded-full bg-rose-600/15 blur-3xl" />
+          <div className="absolute top-1/3 -right-16 w-72 h-72 rounded-full bg-fuchsia-600/10 blur-3xl" />
+        </div>
+
+        <div className="relative z-10 p-3 sm:p-4 pb-60 max-w-5xl mx-auto space-y-3">
+          {/* Top Bar */}
+          <div className="flex items-center justify-between gap-2 backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl px-3.5 py-2.5 shadow-lg">
             <Link
               href="/settings"
-              className="text-pink-600 hover:text-pink-800 text-xs sm:text-sm font-semibold flex items-center gap-1"
+              className="text-pink-300 hover:text-white text-xs font-semibold flex items-center gap-1"
             >
               ← Settings
             </Link>
-            <h1 className="text-sm font-bold text-slate-800 tracking-tight">
-              🎧 Our Music Room
-            </h1>
+            <h1 className="text-sm font-bold text-white tracking-tight">🎧 Music Room</h1>
             <div className="flex items-center gap-1.5">
               <span
                 className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
                   pusherActive
-                    ? 'bg-emerald-500/10 text-emerald-700 border-emerald-300/60'
-                    : 'bg-pink-500/10 text-pink-700 border-pink-300/60'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
+                    : 'bg-white/10 text-zinc-300 border-white/15'
                 }`}
               >
                 {pusherActive ? '⚡ Live' : '🔄 Sync'}
@@ -712,140 +747,181 @@ export default function MusicRoomPage() {
                 type="button"
                 onClick={handleInvite}
                 disabled={inviting}
-                className="text-[11px] px-2.5 py-1 rounded-full bg-gradient-to-r from-pink-500 to-rose-500 text-white font-semibold shadow-sm active:scale-95 transition-all disabled:opacity-50"
+                className="text-[11px] px-2.5 py-1 rounded-full bg-pink-500 hover:bg-pink-400 text-white font-semibold active:scale-95 transition-all disabled:opacity-50"
               >
                 {inviting ? '...' : 'Invite'}
               </button>
             </div>
           </div>
 
-          {/* Audio permission / unlock banner (if browser hasn't had audio gesture yet) */}
-          {!audioUnlocked && (
-            <button
-              type="button"
-              onClick={unlockAudioOnGesture}
-              className="w-full py-2.5 px-4 rounded-2xl backdrop-blur-xl bg-amber-400/20 border border-amber-300/80 text-amber-950 text-xs font-semibold flex items-center justify-center gap-2 shadow-sm hover:bg-amber-400/30 transition-all"
-            >
-              <span>🔊</span>
-              <span>Tap here once to allow browser audio playback on this device</span>
-            </button>
-          )}
-
           {feedback && (
-            <div className="p-2.5 rounded-2xl backdrop-blur-xl bg-white/80 border border-pink-200 text-xs text-pink-800 text-center font-medium shadow-sm">
+            <div className="p-2.5 rounded-xl backdrop-blur-xl bg-white/10 border border-pink-400/30 text-xs text-pink-200 text-center font-medium">
               {feedback}
             </div>
           )}
 
-          {/* Mobile Section Switcher: Playlists (Left) | Chat (Right) */}
-          <div className="flex md:hidden backdrop-blur-xl bg-white/60 border border-white/80 p-1 rounded-2xl shadow-sm">
-            <button
-              type="button"
-              onClick={() => setMobileSection('playlists')}
-              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all ${
-                mobileSection === 'playlists'
-                  ? 'bg-white text-pink-700 shadow-sm'
-                  : 'text-slate-500 hover:text-pink-600'
-              }`}
-            >
-              🎵 Playlists ({playlists.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileSection('chat')}
-              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all ${
-                mobileSection === 'chat'
-                  ? 'bg-white text-pink-700 shadow-sm'
-                  : 'text-slate-500 hover:text-pink-600'
-              }`}
-            >
-              💬 Live Chat ({messages.length})
-            </button>
+          {/* Compact Action Strip: Mobile Tab Toggle + Collapsible Search / Spotify Buttons */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex md:hidden flex-1 bg-white/[0.06] border border-white/10 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setMobileSection('playlists')}
+                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  mobileSection === 'playlists' ? 'bg-white/15 text-white' : 'text-zinc-400'
+                }`}
+              >
+                🎵 Playlists ({playlists.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileSection('chat')}
+                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                  mobileSection === 'chat' ? 'bg-white/15 text-white' : 'text-zinc-400'
+                }`}
+              >
+                💬 Chat ({messages.length})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setOpenTool((t) => (t === 'search' ? 'none' : 'search'))}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
+                  openTool === 'search'
+                    ? 'bg-pink-500 text-white border-pink-400'
+                    : 'bg-white/[0.06] text-zinc-200 border-white/10 hover:bg-white/10'
+                }`}
+              >
+                🔍 Search
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenTool((t) => (t === 'spotify' ? 'none' : 'spotify'))}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
+                  openTool === 'spotify'
+                    ? 'bg-emerald-600 text-white border-emerald-400'
+                    : 'bg-white/[0.06] text-zinc-200 border-white/10 hover:bg-white/10'
+                }`}
+              >
+                💚 Import
+              </button>
+            </div>
           </div>
 
-          {/* Main Split Layout: Playlists on Left, Chat on Right */}
+          {/* Collapsible Drawer 1: Song Search / YouTube Link */}
+          {openTool === 'search' && (
+            <div className="backdrop-blur-2xl bg-white/[0.07] border border-white/15 rounded-2xl p-3 space-y-2.5 shadow-xl">
+              <form onSubmit={handleSearchOrAdd} className="flex gap-2">
+                <input
+                  type="text"
+                  value={searchOrLinkInput}
+                  onChange={(e) => setSearchOrLinkInput(e.target.value)}
+                  placeholder="Search song name or paste YouTube link..."
+                  className="flex-1 px-3 py-2 text-xs bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  disabled={!searchOrLinkInput.trim() || searchingTrack}
+                  className="px-4 py-2 bg-pink-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50"
+                >
+                  {searchingTrack ? '...' : 'Go'}
+                </button>
+              </form>
+
+              {!ytConfigured && (
+                <p className="text-[11px] text-zinc-400">
+                  Add <code className="text-pink-300">YOUTUBE_API_KEY</code> in Vercel to search songs by name (or paste any YouTube URL directly).
+                </p>
+              )}
+
+              {searchResults.length > 0 && (
+                <div className="divide-y divide-white/10 max-h-64 overflow-y-auto rounded-xl bg-black/30">
+                  {searchResults.map((item) => (
+                    <div
+                      key={item.videoId}
+                      className="flex items-center justify-between gap-2.5 p-2 hover:bg-white/[0.05]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handlePickSearchResult(item, false)}
+                        className="flex items-center gap-2.5 flex-1 text-left min-w-0"
+                      >
+                        <img
+                          src={item.coverUrl}
+                          alt={item.title}
+                          className="w-10 h-10 rounded-lg object-cover shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">{item.title}</p>
+                          <p className="text-[11px] text-zinc-400 truncate">{item.artist}</p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePickSearchResult(item, true)}
+                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-pink-500 text-[10px] font-semibold text-zinc-200 hover:text-white shrink-0"
+                      >
+                        + Queue
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Drawer 2: Import Spotify Playlist */}
+          {openTool === 'spotify' && (
+            <form
+              onSubmit={handleImportSpotify}
+              className="backdrop-blur-2xl bg-white/[0.07] border border-white/15 rounded-2xl p-3 space-y-2 shadow-xl"
+            >
+              <p className="text-xs font-semibold text-emerald-300">
+                Import Public Spotify Playlist
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={spotifyUrl}
+                  onChange={(e) => setSpotifyUrl(e.target.value)}
+                  placeholder="https://open.spotify.com/playlist/..."
+                  className="flex-1 px-3 py-2 text-xs bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-emerald-400"
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  disabled={!spotifyUrl.trim() || importingSpotify}
+                  className="px-4 py-2 bg-emerald-600 text-white text-xs font-semibold rounded-xl disabled:opacity-50"
+                >
+                  {importingSpotify ? '...' : 'Import'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Main Split View: Playlists on LEFT, Live Chat on RIGHT */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
-            {/* LEFT COLUMN: Playlists & Song Import */}
+            {/* LEFT: Playlists */}
             <div
-              className={`md:col-span-7 space-y-3 ${
+              className={`md:col-span-7 space-y-2.5 ${
                 mobileSection === 'playlists' ? 'block' : 'hidden md:block'
               }`}
             >
-              {/* Search / Paste YouTube link */}
-              <form
-                onSubmit={handleSearchOrAdd}
-                className="backdrop-blur-xl bg-white/70 border border-white/90 rounded-2xl p-3 space-y-2 shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
-              >
-                <label className="text-xs font-bold text-slate-800 block">
-                  🔍 {ytConfigured ? 'Search Song or Paste YouTube Link' : 'Play via YouTube / YT Music Link'}
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={searchOrLinkInput}
-                    onChange={(e) => setSearchOrLinkInput(e.target.value)}
-                    placeholder={
-                      ytConfigured
-                        ? 'Song name or https://youtu.be/...'
-                        : 'Paste YouTube link (youtu.be/...)'
-                    }
-                    className="flex-1 px-3 py-2 text-xs bg-white/80 border border-pink-200/80 rounded-xl text-slate-900 outline-none focus:border-pink-400"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!searchOrLinkInput.trim() || searchingTrack}
-                    className="px-3.5 py-2 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50 shrink-0 shadow-sm"
-                  >
-                    {searchingTrack ? '...' : 'Play ▶'}
-                  </button>
-                </div>
-              </form>
-
-              {/* Import Spotify Playlist */}
-              <form
-                onSubmit={handleImportSpotify}
-                className="backdrop-blur-xl bg-white/70 border border-white/90 rounded-2xl p-3 space-y-2 shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
-              >
-                <label className="text-xs font-bold text-slate-800 block">
-                  💚 Import Public Spotify Playlist
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={spotifyUrl}
-                    onChange={(e) => setSpotifyUrl(e.target.value)}
-                    placeholder="https://open.spotify.com/playlist/..."
-                    className="flex-1 px-3 py-2 text-xs bg-white/80 border border-pink-200/80 rounded-xl text-slate-900 outline-none focus:border-pink-400"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!spotifyUrl.trim() || importingSpotify}
-                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50 shrink-0 shadow-sm"
-                  >
-                    {importingSpotify ? '...' : 'Import'}
-                  </button>
-                </div>
-                {!ytConfigured && (
-                  <p className="text-[11px] text-slate-500">
-                    Add <code>YOUTUBE_API_KEY</code> in Vercel for 1-tap auto-play on imported Spotify songs.
-                  </p>
-                )}
-              </form>
-
-              {/* Manual YouTube URL Linker for unmatched track */}
               {linkingTrackId && (
                 <form
                   onSubmit={handleAttachYouTube}
-                  className="backdrop-blur-xl bg-amber-50/90 border border-amber-200 rounded-2xl p-3 space-y-2"
+                  className="backdrop-blur-xl bg-amber-500/15 border border-amber-400/30 rounded-2xl p-3 space-y-2"
                 >
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-amber-900">
-                      Attach YouTube link for this song
+                    <p className="text-xs font-semibold text-amber-200">
+                      Link YouTube URL for this song
                     </p>
                     <button
                       type="button"
                       onClick={() => setLinkingTrackId(null)}
-                      className="text-xs text-amber-700"
+                      className="text-xs text-amber-300"
                     >
                       Cancel
                     </button>
@@ -856,11 +932,11 @@ export default function MusicRoomPage() {
                       value={attachUrlInput}
                       onChange={(e) => setAttachUrlInput(e.target.value)}
                       placeholder="https://www.youtube.com/watch?v=..."
-                      className="flex-1 px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-lg outline-none"
+                      className="flex-1 px-3 py-1.5 text-xs bg-black/40 border border-amber-400/30 rounded-lg text-white outline-none"
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-lg"
+                      className="px-3 py-1.5 bg-amber-500 text-black text-xs font-bold rounded-lg"
                     >
                       Save &amp; Play
                     </button>
@@ -868,10 +944,14 @@ export default function MusicRoomPage() {
                 </form>
               )}
 
-              {/* Playlists */}
               {playlists.length === 0 ? (
-                <div className="text-center py-8 backdrop-blur-xl bg-white/60 rounded-2xl border border-white/80 text-xs text-slate-500">
-                  No playlists yet. Paste a Spotify playlist or YouTube link above!
+                <div className="text-center py-10 backdrop-blur-xl bg-white/[0.04] rounded-2xl border border-white/10 text-xs text-zinc-400 space-y-2">
+                  <p className="text-2xl">🎶</p>
+                  <p>No playlists yet.</p>
+                  <p className="text-[11px] text-zinc-500">
+                    Tap <strong className="text-zinc-300">🔍 Search</strong> or{' '}
+                    <strong className="text-emerald-400">💚 Import</strong> above to start!
+                  </p>
                 </div>
               ) : (
                 playlists.map((pl) => {
@@ -879,15 +959,15 @@ export default function MusicRoomPage() {
                   return (
                     <div
                       key={pl.id}
-                      className="backdrop-blur-xl bg-white/75 border border-white/90 rounded-2xl overflow-hidden shadow-[0_4px_20px_rgba(0,0,0,0.04)]"
+                      className="backdrop-blur-xl bg-white/[0.06] border border-white/10 rounded-2xl overflow-hidden shadow-lg"
                     >
-                      <div className="flex items-center justify-between p-3 bg-white/50">
+                      <div className="flex items-center justify-between p-3 bg-white/[0.03]">
                         <button
                           type="button"
                           onClick={() => setExpandedPlaylistId(isOpen ? null : pl.id)}
                           className="flex items-center gap-3 flex-1 text-left min-w-0"
                         >
-                          <div className="w-10 h-10 rounded-xl overflow-hidden bg-pink-100 shrink-0 flex items-center justify-center shadow-sm">
+                          <div className="w-10 h-10 rounded-xl overflow-hidden bg-white/10 shrink-0 flex items-center justify-center">
                             {pl.coverUrl ? (
                               <img src={pl.coverUrl} alt={pl.name} className="w-full h-full object-cover" />
                             ) : (
@@ -895,8 +975,8 @@ export default function MusicRoomPage() {
                             )}
                           </div>
                           <div className="min-w-0">
-                            <p className="text-sm font-bold text-slate-900 truncate">{pl.name}</p>
-                            <p className="text-[11px] text-slate-500">
+                            <p className="text-sm font-bold text-white truncate">{pl.name}</p>
+                            <p className="text-[11px] text-zinc-400">
                               {pl.tracks.length} tracks • {pl.sourceType === 'spotify' ? 'Spotify' : 'Custom'}
                             </p>
                           </div>
@@ -909,7 +989,7 @@ export default function MusicRoomPage() {
                             await deleteMusicPlaylist(pl.id);
                             await refreshPlaylists();
                           }}
-                          className="text-xs text-slate-400 hover:text-rose-600 px-2 py-1"
+                          className="text-xs text-zinc-500 hover:text-rose-400 px-2 py-1"
                           aria-label={`Delete playlist ${pl.name}`}
                         >
                           🗑️
@@ -917,7 +997,7 @@ export default function MusicRoomPage() {
                       </div>
 
                       {isOpen && (
-                        <div className="divide-y divide-pink-100/60 max-h-80 overflow-y-auto">
+                        <div className="divide-y divide-white/[0.06] max-h-96 overflow-y-auto">
                           {pl.tracks.map((track) => {
                             const isCurrent = roomState?.activeTrackId === track.id;
                             return (
@@ -926,29 +1006,29 @@ export default function MusicRoomPage() {
                                 type="button"
                                 onClick={() => handlePlayTrack(track.id)}
                                 className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
-                                  isCurrent ? 'bg-pink-500/15' : 'hover:bg-white/70'
+                                  isCurrent ? 'bg-pink-500/20' : 'hover:bg-white/[0.05]'
                                 }`}
                               >
                                 <div className="min-w-0 flex-1">
                                   <p
                                     className={`text-xs font-semibold truncate ${
-                                      isCurrent ? 'text-pink-700' : 'text-slate-900'
+                                      isCurrent ? 'text-pink-300' : 'text-zinc-100'
                                     }`}
                                   >
                                     {isCurrent ? '▶ ' : ''}
                                     {track.title}
                                   </p>
-                                  <p className="text-[11px] text-slate-500 truncate">
+                                  <p className="text-[11px] text-zinc-400 truncate">
                                     {track.artist || 'Unknown artist'}
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   {track.durationSec ? (
-                                    <span className="text-[10px] text-slate-400 font-mono">
+                                    <span className="text-[10px] text-zinc-500 font-mono">
                                       {formatMusicDuration(track.durationSec)}
                                     </span>
                                   ) : null}
-                                  <span className="text-xs">
+                                  <span className="text-xs text-zinc-400">
                                     {track.youtubeVideoId ? '▶' : ytConfigured ? '✨' : '🔗'}
                                   </span>
                                 </div>
@@ -963,23 +1043,23 @@ export default function MusicRoomPage() {
               )}
             </div>
 
-            {/* RIGHT COLUMN: Live Rolling Chat */}
+            {/* RIGHT: Live Rolling Chat */}
             <div
               className={`md:col-span-5 ${
                 mobileSection === 'chat' ? 'block' : 'hidden md:block'
               }`}
             >
-              <div className="backdrop-blur-xl bg-white/75 border border-white/90 rounded-2xl p-3 shadow-[0_4px_20px_rgba(0,0,0,0.04)] space-y-2.5">
-                <div className="flex items-center justify-between border-b border-pink-100/80 pb-2">
+              <div className="backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl p-3 shadow-lg space-y-2.5">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2">
                   <div>
-                    <p className="text-xs font-bold text-slate-800">💬 Room Chat</p>
-                    <p className="text-[10px] text-slate-500">Rolling 400 messages</p>
+                    <p className="text-xs font-bold text-white">💬 Live Chat</p>
+                    <p className="text-[10px] text-zinc-400">Rolling 400 messages</p>
                   </div>
                   {messages.length > 0 && (
                     <button
                       type="button"
                       onClick={handleClearChat}
-                      className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold"
+                      className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold"
                     >
                       Clear 🧹
                     </button>
@@ -988,7 +1068,7 @@ export default function MusicRoomPage() {
 
                 <div className="h-80 md:h-[26rem] overflow-y-auto space-y-2 pr-1">
                   {messages.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 text-xs space-y-1">
+                    <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 text-xs space-y-1">
                       <span className="text-2xl">💬</span>
                       <p>No messages yet. Say hi while listening!</p>
                     </div>
@@ -1003,12 +1083,12 @@ export default function MusicRoomPage() {
                           <div
                             className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs shadow-sm ${
                               isMine
-                                ? 'bg-gradient-to-br from-pink-500 to-rose-500 text-white rounded-br-sm'
-                                : 'bg-white/90 border border-pink-100 text-slate-900 rounded-bl-sm'
+                                ? 'bg-pink-500 text-white rounded-br-sm'
+                                : 'bg-white/10 border border-white/10 text-zinc-100 rounded-bl-sm'
                             }`}
                           >
                             {!isMine && (
-                              <p className="text-[10px] font-bold text-pink-600 mb-0.5">
+                              <p className="text-[10px] font-bold text-pink-300 mb-0.5">
                                 {m.senderName}
                               </p>
                             )}
@@ -1027,13 +1107,13 @@ export default function MusicRoomPage() {
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     maxLength={300}
-                    placeholder="Message while listening..."
-                    className="flex-1 px-3 py-2 text-xs sm:text-sm bg-white/85 border border-pink-200 rounded-xl text-slate-900 placeholder:text-slate-400 outline-none focus:border-pink-400"
+                    placeholder="Type a message..."
+                    className="flex-1 px-3 py-2 text-xs sm:text-sm bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
                   />
                   <button
                     type="submit"
                     disabled={!chatInput.trim() || sendingChat}
-                    className="px-4 py-2 bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
+                    className="px-4 py-2 bg-pink-500 hover:bg-pink-400 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
                   >
                     {sendingChat ? '...' : 'Send'}
                   </button>
@@ -1043,57 +1123,56 @@ export default function MusicRoomPage() {
           </div>
         </div>
 
-        {/* BOTTOM DOCKED APPLE CRYSTAL PLAYER */}
+        {/* BOTTOM DOCKED DARK APPLE CRYSTAL PLAYER */}
         <div className="fixed bottom-16 left-0 right-0 z-40 px-3 pb-2 pointer-events-none">
-          <div className="max-w-3xl mx-auto pointer-events-auto relative overflow-hidden rounded-3xl backdrop-blur-2xl bg-white/75 border border-white/90 shadow-[0_10px_40px_rgba(236,72,153,0.18)] ring-1 ring-pink-200/40 p-3 space-y-2">
-            {/* Specular crystal top sheen */}
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent" />
+          <div className="max-w-3xl mx-auto pointer-events-auto relative overflow-hidden rounded-3xl backdrop-blur-2xl bg-[#161622]/80 border border-white/15 shadow-[0_12px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/10 p-3 space-y-2">
+            {/* Subtle Apple Crystal top specular edge */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/35 to-transparent" />
 
-            {needsTapToPlay && (
+            {(needsTapToPlay || (!audioUnlocked && roomState?.isPlaying)) && (
               <button
                 type="button"
                 onClick={handleForceResync}
-                className="w-full py-2 rounded-2xl bg-amber-400/90 text-slate-950 text-xs font-bold shadow-sm animate-pulse"
+                className="w-full py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-bold shadow-sm"
               >
-                🔊 Tap here to start &amp; sync audio
+                🔊 Tap to enable &amp; sync audio
               </button>
             )}
 
-            {/* Main Crystal Player Row */}
             <div className="flex items-center gap-3">
-              {/* Live visible YouTube mini-screen (always visible >= 64x48px so Chrome allows audio!) */}
+              {/* Live visible YouTube mini-screen inside crystal player */}
               <div
-                className={`relative rounded-2xl overflow-hidden bg-slate-900 shrink-0 shadow-md border border-white/70 transition-all ${
-                  expandedVideo ? 'w-32 h-24' : 'w-16 h-12'
+                className={`relative rounded-xl overflow-hidden bg-black shrink-0 border border-white/15 shadow-md transition-all ${
+                  expandedVideo ? 'w-32 h-24' : 'w-14 h-11'
                 }`}
               >
                 <div id="yt-sync-player" className="w-full h-full" />
               </div>
 
-              {/* Song Info */}
+              {/* Track Info */}
               <div className="flex-1 min-w-0">
-                <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                  {roomState?.trackTitle || 'Pick a song or paste YouTube link'}
+                <p className="text-xs sm:text-sm font-bold text-white truncate">
+                  {roomState?.trackTitle || 'Pick a song or tap Search'}
                 </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {roomState?.trackArtist || 'Nothing playing yet'}
+                <p className="text-[11px] text-zinc-400 truncate">
+                  {roomState?.trackArtist || 'Nothing playing'}
                 </p>
-                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-0.5">
                   {roomState?.updatedByName && <span>By {roomState.updatedByName}</span>}
                   {driftSec !== null && roomState?.youtubeVideoId && (
-                    <span className={driftSec <= 1.5 ? 'text-emerald-600 font-semibold' : 'text-amber-600 font-semibold'}>
+                    <span className={driftSec <= 1.5 ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
                       • {driftSec <= 1.5 ? '● Synced' : `${driftSec}s drift`}
                     </span>
                   )}
                 </div>
               </div>
 
-              {/* Apple Glass Controls */}
+              {/* Transport */}
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleSkip('prev')}
-                  className="w-8 h-8 rounded-full hover:bg-pink-100/70 flex items-center justify-center text-slate-700 active:scale-90 transition-all text-sm"
+                  className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
                   aria-label="Previous track"
                 >
                   ⏮
@@ -1102,7 +1181,7 @@ export default function MusicRoomPage() {
                   type="button"
                   onClick={handleTogglePlayPause}
                   disabled={!roomState?.youtubeVideoId}
-                  className="w-10 h-10 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 text-white flex items-center justify-center shadow-md active:scale-90 transition-all disabled:opacity-40 text-sm"
+                  className="w-10 h-10 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center shadow-md active:scale-90 transition-all disabled:opacity-35 text-sm font-bold"
                   aria-label={roomState?.isPlaying ? 'Pause' : 'Play'}
                 >
                   {roomState?.isPlaying ? '⏸' : '▶'}
@@ -1110,7 +1189,7 @@ export default function MusicRoomPage() {
                 <button
                   type="button"
                   onClick={() => handleSkip('next')}
-                  className="w-8 h-8 rounded-full hover:bg-pink-100/70 flex items-center justify-center text-slate-700 active:scale-90 transition-all text-sm"
+                  className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
                   aria-label="Next track"
                 >
                   ⏭
@@ -1118,18 +1197,17 @@ export default function MusicRoomPage() {
                 <button
                   type="button"
                   onClick={() => setExpandedVideo((v) => !v)}
-                  className="w-8 h-8 rounded-full bg-white/80 border border-pink-100 flex items-center justify-center text-[11px] text-slate-600 active:scale-90"
-                  title="Resize video preview"
+                  className="w-7 h-7 rounded-full bg-white/10 border border-white/10 flex items-center justify-center text-[10px] text-zinc-300"
+                  title="Resize player preview"
                 >
                   {expandedVideo ? '▾' : '▴'}
                 </button>
               </div>
             </div>
 
-            {/* Progress Scrubber + Sync Pill */}
             {roomState?.youtubeVideoId && (
               <div className="flex items-center gap-2 px-0.5">
-                <span className="text-[10px] text-slate-500 font-mono w-8">
+                <span className="text-[10px] text-zinc-400 font-mono w-8">
                   {formatMusicDuration(displayPos)}
                 </span>
                 <input
@@ -1141,16 +1219,16 @@ export default function MusicRoomPage() {
                     Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))
                   )}
                   onChange={(e) => handleSeek(Number(e.target.value))}
-                  className="flex-1 accent-pink-500 h-1 cursor-pointer"
+                  className="flex-1 accent-pink-400 h-1 cursor-pointer"
                   aria-label="Seek track position"
                 />
-                <span className="text-[10px] text-slate-500 font-mono w-8 text-right">
+                <span className="text-[10px] text-zinc-400 font-mono w-8 text-right">
                   {formatMusicDuration(displayDuration || roomState.durationSec)}
                 </span>
                 <button
                   type="button"
                   onClick={handleForceResync}
-                  className="text-[10px] px-2 py-0.5 rounded-full bg-pink-500/10 text-pink-700 font-semibold border border-pink-200/70"
+                  className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-zinc-200 border border-white/10"
                 >
                   🔄
                 </button>
