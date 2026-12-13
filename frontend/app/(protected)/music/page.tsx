@@ -25,12 +25,12 @@ import {
   type YouTubeSearchResultDTO,
 } from '@/actions/music.actions';
 import {
+  MUSIC_CHANNEL,
   computeSyncedPositionSec,
   extractSpotifyPlaylistId,
   extractYouTubeVideoId,
   formatMusicDuration,
 } from '@/lib/music-helpers';
-import { MUSIC_CHANNEL } from '@/lib/realtime';
 
 interface YTPlayerInstance {
   loadVideoById: (opts: { videoId: string; startSeconds?: number }) => void;

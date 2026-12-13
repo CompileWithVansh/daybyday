@@ -2,6 +2,8 @@
  * Pure helper utilities for Music Room URL parsing, time matching, and playlist metadata extraction.
  */
 
+export const MUSIC_CHANNEL = 'daybyday-music-room';
+
 export function extractSpotifyPlaylistId(input: string): string | null {
   const clean = (input || '').trim();
   if (!clean) return null;

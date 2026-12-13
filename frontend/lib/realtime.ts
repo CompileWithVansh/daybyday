@@ -1,6 +1,7 @@
 import crypto from 'crypto';
+import { MUSIC_CHANNEL } from '@/lib/music-helpers';
 
-export const MUSIC_CHANNEL = 'daybyday-music-room';
+export { MUSIC_CHANNEL };
 
 export function getPusherPublicConfig(): { key: string; cluster: string } | null {
   const key = (process.env.NEXT_PUBLIC_PUSHER_KEY || process.env.PUSHER_KEY || '').trim();
