@@ -6,23 +6,9 @@ import { PinkCard } from '@/components/PinkCard';
 import { PageTransition } from '@/components/PageTransition';
 import { getMeetingDate, setMeetingDate } from '@/actions/meeting.actions';
 import { logout, getProfile } from '@/actions/auth.actions';
+import { getNotificationsEnabled, setNotificationsEnabled } from '@/actions/notification.actions';
 import { usePwaInstall } from '@/lib/usePwaInstall';
 import { getCachedEntries, getSyncQueue, syncPendingEntries } from '@/lib/offlineStorage';
-import {
-  getNotificationHistory,
-  clearNotificationHistory,
-  sendLocalNotification,
-  requestNotificationPermission,
-  getRotatedMessage,
-  NotificationHistoryItem,
-  CALENDAR_POOLS_VANSH,
-  CALENDAR_POOLS_PAKHI,
-  CLASS_POOLS_PAKHI,
-  LAB_POOLS_PAKHI,
-  LAB_FINISHED_POOLS_PAKHI,
-  TALK_POOLS_PAKHI,
-  DIARY_POOLS_PAKHI,
-} from '@/components/NotificationManager';
 
 export default function SettingsPage() {
   const [date, setDate] = useState('');
@@ -162,17 +148,8 @@ export default function SettingsPage() {
         <OfflineDiarySettingsSection />
       </PinkCard>
 
-      {/* Notifications & Schedule History Section */}
-      <PinkCard>
-        <h2 className="text-lg font-semibold text-pink-800 mb-2 flex items-center gap-2">
-          <span>🔔</span> Notifications & Daily Schedule
-        </h2>
-        <p className="text-xs text-pink-600 mb-4 leading-relaxed">
-          Daily timetable alerts for classes, labs, calls, and calendar checklists. Test random notification pools and review alert history.
-        </p>
-
-        <NotificationSettingsSection />
-      </PinkCard>
+      {/* Vansh-only Notifications Control */}
+      <NotificationControlSection />
 
       {/* Logout */}
       <PinkCard>
@@ -323,301 +300,123 @@ function OfflineDiarySettingsSection() {
   );
 }
 
-function NotificationSettingsSection() {
-  const [permission, setPermission] = useState<'default' | 'granted' | 'denied' | 'unsupported'>('default');
-  const [history, setHistory] = useState<NotificationHistoryItem[]>([]);
+function NotificationControlSection() {
   const [userRole, setUserRole] = useState<'vansh' | 'pakhi' | null>(null);
-  const [activeTab, setActiveTab] = useState<'test' | 'history'>('test');
-  const [testFeedback, setTestFeedback] = useState<string | null>(null);
-
-  const refreshHistory = () => {
-    setHistory(getNotificationHistory());
-  };
+  const [enabled, setEnabled] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    if (!('Notification' in window)) {
-      setPermission('unsupported');
-    } else {
-      setPermission(Notification.permission as 'default' | 'granted' | 'denied');
-    }
-
-    refreshHistory();
-
-    getProfile()
-      .then((profile) => {
+    let mounted = true;
+    Promise.all([getProfile(), getNotificationsEnabled()])
+      .then(([profile, setting]) => {
+        if (!mounted) return;
         if (profile) {
           const id = `${profile.username || ''} ${profile.email || ''} ${profile.displayName || ''}`.toLowerCase();
-          setUserRole(id.includes('vansh') ? 'vansh' : 'pakhi');
+          const role = id.includes('vansh') ? 'vansh' : 'pakhi';
+          setUserRole(role);
         }
+        if (setting.success) {
+          setEnabled(setting.enabled);
+        }
+        setLoading(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (mounted) setLoading(false);
+      });
 
-    const handleUpdate = () => refreshHistory();
-    window.addEventListener('daybyday-notification-history-updated', handleUpdate);
-    return () => window.removeEventListener('daybyday-notification-history-updated', handleUpdate);
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const handleEnablePermission = () => {
-    requestNotificationPermission((granted) => {
-      setPermission(granted ? 'granted' : 'denied');
-      if (granted) {
-        sendLocalNotification(
-          '🎉 Notifications Enabled!',
-          'DayByDay will send you lovely daily schedule reminders and prompts.'
+  // Only Vansh's profile can see and control scheduled notifications
+  if (userRole !== 'vansh') {
+    return null;
+  }
+
+  const handleToggle = async () => {
+    if (saving) return;
+    const nextEnabled = !enabled;
+    setSaving(true);
+    setStatusMessage(null);
+
+    const res = await setNotificationsEnabled(nextEnabled);
+    setSaving(false);
+
+    if (res.success) {
+      setEnabled(nextEnabled);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('daybyday-notification-setting-updated', {
+            detail: { enabled: nextEnabled },
+          })
         );
-        refreshHistory();
       }
-    });
-  };
-
-  const handleTest = async (title: string, body: string) => {
-    setTestFeedback(`Fired: "${title}"`);
-    await sendLocalNotification(title, body);
-    refreshHistory();
-    setTimeout(() => setTestFeedback(null), 3500);
-  };
-
-  const handleClearHistory = () => {
-    clearNotificationHistory();
-    refreshHistory();
-  };
-
-  const formatTimestamp = (iso: string) => {
-    try {
-      const d = new Date(iso);
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', month: 'short', day: 'numeric' });
-    } catch {
-      return iso;
+      setStatusMessage(
+        nextEnabled
+          ? 'Notifications turned ON for both profiles.'
+          : 'Notifications paused (Exam Mode) for both profiles.'
+      );
+      setTimeout(() => setStatusMessage(null), 3500);
+    } else {
+      setStatusMessage(res.error || 'Failed to update notification setting.');
     }
   };
 
   return (
-    <div className="space-y-4">
-      {/* Permission Status */}
-      <div className="p-3 bg-pink-50/80 rounded-xl border border-pink-100 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-              permission === 'granted'
-                ? 'bg-emerald-500'
-                : permission === 'denied'
-                ? 'bg-rose-500'
-                : 'bg-amber-500 animate-pulse'
-            }`}
-          />
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-pink-900 truncate">
-              {permission === 'granted'
-                ? 'System Notifications Active'
-                : permission === 'denied'
-                ? 'Notifications Blocked'
-                : 'Permission Required'}
-            </p>
-            <p className="text-[11px] text-pink-600 truncate">
-              {permission === 'granted'
-                ? 'PWA Service Worker & in-app alerts active'
-                : permission === 'denied'
-                ? 'Unblock notifications in your browser settings'
-                : 'Enable to receive scheduled college and love alerts'}
-            </p>
-          </div>
-        </div>
-        {permission !== 'granted' && permission !== 'unsupported' && (
-          <button
-            type="button"
-            onClick={handleEnablePermission}
-            className="flex-shrink-0 px-3 py-1.5 rounded-lg bg-pink-500 hover:bg-pink-600 text-white text-[11px] font-semibold active:scale-95 transition-all shadow-sm"
-          >
-            Enable
-          </button>
-        )}
-      </div>
+    <PinkCard>
+      <h2 className="text-lg font-semibold text-pink-800 mb-2 flex items-center gap-2">
+        <span>🔔</span> Notifications Control
+      </h2>
+      <p className="text-xs text-pink-600 mb-4 leading-relaxed">
+        Turn scheduled timetable and daily reminder notifications on or off (for example, pause during exams).
+      </p>
 
-      {/* User Role Banner */}
-      <div className="px-3 py-2 bg-gradient-to-r from-pink-50 via-rose-50 to-pink-50 rounded-xl border border-pink-200/70 flex items-center justify-between text-xs">
-        <span className="text-pink-700 font-medium">
-          Profile: <strong className="text-pink-900 capitalize">{userRole || 'Detecting...'}</strong>
-        </span>
-        <span className="text-[11px] text-pink-500 font-mono">
-          {userRole === 'pakhi' ? 'Hostel Timetable Mode' : 'Privacy Mode'}
-        </span>
-      </div>
-
-      {/* Navigation Tabs */}
-      <div className="flex border-b border-pink-200/80 text-xs font-semibold">
-        <button
-          type="button"
-          onClick={() => setActiveTab('test')}
-          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 ${
-            activeTab === 'test'
-              ? 'border-pink-500 text-pink-700'
-              : 'border-transparent text-pink-400 hover:text-pink-600'
-          }`}
-        >
-          <span>🧪</span> Test Notification Pools
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('history')}
-          className={`pb-2 px-3 border-b-2 transition-all flex items-center gap-1.5 ${
-            activeTab === 'history'
-              ? 'border-pink-500 text-pink-700'
-              : 'border-transparent text-pink-400 hover:text-pink-600'
-          }`}
-        >
-          <span>📜</span> History Log ({history.length})
-        </button>
-      </div>
-
-      {/* Tab: Test Pools */}
-      {activeTab === 'test' && (
+      {loading ? (
+        <p className="text-xs text-pink-400">Loading setting...</p>
+      ) : (
         <div className="space-y-3">
-          <p className="text-[11px] text-pink-600 leading-snug">
-            Tap any button to test that notification pool right now. It picks a random message from the array, sends an in-app banner, and triggers a system notification:
-          </p>
-
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <button
-              type="button"
-              onClick={() =>
-                handleTest(
-                  '📚 Class Time!',
-                  getRotatedMessage(CLASS_POOLS_PAKHI, { subject: 'BIO 418', room: 'JM 104' })
-                )
-              }
-              className="p-2.5 bg-pink-50/80 hover:bg-pink-100/90 text-pink-800 rounded-xl border border-pink-200 text-left transition-all active:scale-[0.98]"
-            >
-              <div className="font-semibold flex items-center gap-1">
-                <span>📚</span> Morning Class
-              </div>
-              <p className="text-[10px] text-pink-500 mt-0.5">10:00 AM - 1:00 PM</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                handleTest(
-                  '🔬 Lab Session Starting!',
-                  getRotatedMessage(LAB_POOLS_PAKHI, { lab: 'BIN 413L (Database)', room: 'JM L-314' })
-                )
-              }
-              className="p-2.5 bg-pink-50/80 hover:bg-pink-100/90 text-pink-800 rounded-xl border border-pink-200 text-left transition-all active:scale-[0.98]"
-            >
-              <div className="font-semibold flex items-center gap-1">
-                <span>🔬</span> Evening Lab
-              </div>
-              <p className="text-[10px] text-pink-500 mt-0.5">2:00 PM - 5:00 PM</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleTest('🥰 Lab is Over!', getRotatedMessage(LAB_FINISHED_POOLS_PAKHI))}
-              className="p-2.5 bg-pink-50/80 hover:bg-pink-100/90 text-pink-800 rounded-xl border border-pink-200 text-left transition-all active:scale-[0.98]"
-            >
-              <div className="font-semibold flex items-center gap-1">
-                <span>🥰</span> Lab Finished
-              </div>
-              <p className="text-[10px] text-pink-500 mt-0.5">6:00 PM - 8:00 PM</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleTest('☎️ Talk Time!', getRotatedMessage(TALK_POOLS_PAKHI))}
-              className="p-2.5 bg-pink-50/80 hover:bg-pink-100/90 text-pink-800 rounded-xl border border-pink-200 text-left transition-all active:scale-[0.98]"
-            >
-              <div className="font-semibold flex items-center gap-1">
-                <span>☎️</span> Evening Talk
-              </div>
-              <p className="text-[10px] text-pink-500 mt-0.5">8:30 PM - 10:00 PM</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleTest('📖 Diary Reminder', getRotatedMessage(DIARY_POOLS_PAKHI))}
-              className="p-2.5 bg-pink-50/80 hover:bg-pink-100/90 text-pink-800 rounded-xl border border-pink-200 text-left transition-all active:scale-[0.98]"
-            >
-              <div className="font-semibold flex items-center gap-1">
-                <span>📖</span> Diary Prompt
-              </div>
-              <p className="text-[10px] text-pink-500 mt-0.5">Wed, Sat, Mon 9:30 PM</p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                handleTest(
-                  '🗓️ Calendar Reminder',
-                  getRotatedMessage(userRole === 'vansh' ? CALENDAR_POOLS_VANSH : CALENDAR_POOLS_PAKHI)
-                )
-              }
-              className="p-2.5 bg-pink-50/80 hover:bg-pink-100/90 text-pink-800 rounded-xl border border-pink-200 text-left transition-all active:scale-[0.98]"
-            >
-              <div className="font-semibold flex items-center gap-1">
-                <span>🗓️</span> Calendar Check
-              </div>
-              <p className="text-[10px] text-pink-500 mt-0.5">10:00 PM Daily</p>
-            </button>
-          </div>
-
-          {testFeedback && (
-            <div className="p-2.5 bg-rose-50 text-rose-700 text-xs rounded-xl border border-rose-200 text-center font-medium animate-in fade-in">
-              {testFeedback} (Check top of screen or device tray!)
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Tab: History Log */}
-      {activeTab === 'history' && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-pink-600 font-medium">
-              {history.length === 0
-                ? 'No alerts logged'
-                : `${history.length} logged notification${history.length > 1 ? 's' : ''}`}
-            </span>
-            {history.length > 0 && (
-              <button
-                type="button"
-                onClick={handleClearHistory}
-                className="text-[11px] text-pink-600 hover:text-pink-800 underline font-medium"
-              >
-                Clear History
-              </button>
-            )}
-          </div>
-
-          {history.length === 0 ? (
-            <div className="p-6 text-center bg-pink-50/50 rounded-xl border border-pink-100 text-pink-500 text-xs space-y-1">
-              <p className="text-2xl">💌</p>
-              <p className="font-semibold text-pink-800">No Notification History Yet</p>
-              <p className="text-[11px]">
-                When scheduled notifications trigger or when you test them, they will be preserved here.
+          <div className="p-3.5 bg-pink-50/80 rounded-xl border border-pink-100 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-pink-900">
+                {enabled ? 'Notifications Active' : 'Notifications Paused'}
+              </p>
+              <p className="text-[11px] text-pink-600 mt-0.5">
+                {enabled
+                  ? 'Daily & timetable alerts are enabled'
+                  : 'Exam mode active — alerts are turned off'}
               </p>
             </div>
-          ) : (
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-              {history.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3 bg-white rounded-xl border border-pink-100/90 shadow-sm text-xs space-y-1"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-pink-900">{item.title}</span>
-                    <span className="text-[10px] text-pink-400">{formatTimestamp(item.timestamp)}</span>
-                  </div>
-                  <p className="text-pink-700 text-[11px] italic leading-relaxed">
-                    &ldquo;{item.body}&rdquo;
-                  </p>
-                </div>
-              ))}
-            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              aria-label="Toggle daily notifications"
+              onClick={handleToggle}
+              disabled={saving}
+              className={`relative inline-flex h-7 w-12 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-pink-400 disabled:opacity-60 ${
+                enabled ? 'bg-pink-500' : 'bg-pink-200'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                  enabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+
+          {statusMessage && (
+            <p className="text-xs text-center font-medium text-pink-700 bg-pink-50 p-2 rounded-xl border border-pink-100">
+              {statusMessage}
+            </p>
           )}
         </div>
       )}
-    </div>
+    </PinkCard>
   );
 }
 

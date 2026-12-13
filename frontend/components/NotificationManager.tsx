@@ -2,59 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import { getProfile } from '@/actions/auth.actions';
-
-export interface NotificationHistoryItem {
-  id: string;
-  title: string;
-  body: string;
-  timestamp: string;
-}
+import { getNotificationsEnabled } from '@/actions/notification.actions';
 
 const STORAGE_KEYS = {
-  HISTORY: 'daybyday_notification_history',
   SENT_TODAY: 'daybyday_sent_notifications',
 };
 
-export function getNotificationHistory(): NotificationHistoryItem[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.HISTORY);
-    return raw ? JSON.parse(raw) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function recordNotificationHistory(title: string, body: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const history = getNotificationHistory();
-    const newItem: NotificationHistoryItem = {
-      id: `${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      title,
-      body,
-      timestamp: new Date().toISOString(),
-    };
-    const updated = [newItem, ...history.slice(0, 49)];
-    localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updated));
-    window.dispatchEvent(new Event('daybyday-notification-history-updated'));
-  } catch (err) {
-    console.error('Error recording notification history:', err);
-  }
-}
-
-export function clearNotificationHistory(): void {
-  if (typeof window === 'undefined') return;
-  localStorage.removeItem(STORAGE_KEYS.HISTORY);
-  window.dispatchEvent(new Event('daybyday-notification-history-updated'));
-}
-
 // Helper function to send notifications (both system notification & in-app banner)
 export async function sendLocalNotification(title: string, body: string): Promise<boolean> {
-  // 1. Record in history
-  recordNotificationHistory(title, body);
-
-  // 2. Dispatch custom event for in-app alert banner
+  // 1. Dispatch custom event for in-app alert banner
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent('daybyday-inapp-notification', {
@@ -66,7 +22,7 @@ export async function sendLocalNotification(title: string, body: string): Promis
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
 
   if (Notification.permission === 'granted') {
-    // 3. Try Service Worker showNotification (crucial for Chrome on Android / mobile PWAs)
+    // 2. Try Service Worker showNotification (crucial for Chrome on Android / mobile PWAs)
     if ('serviceWorker' in navigator) {
       try {
         const reg = await navigator.serviceWorker.ready;
@@ -308,31 +264,51 @@ export function getRotatedMessage(pool: string[], replacements?: Record<string, 
 
 export default function NotificationManager() {
   const [userRole, setUserRole] = useState<'vansh' | 'pakhi' | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(false);
   const [inAppAlert, setInAppAlert] = useState<{ title: string; body: string } | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let isMounted = true;
 
-    // Auto request notification permission on first launch if default
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission();
-    }
+    const syncProfileAndSetting = async () => {
+      try {
+        const [profile, setting] = await Promise.all([
+          getProfile(),
+          getNotificationsEnabled(),
+        ]);
+        if (!isMounted || !profile) return;
 
-    // Identify role accurately
-    getProfile()
-      .then((profile) => {
-        if (profile) {
-          const identifier = `${profile.username || ''} ${profile.email || ''} ${profile.displayName || ''}`.toLowerCase();
-          if (identifier.includes('vansh')) {
-            setUserRole('vansh');
-          } else {
-            setUserRole('pakhi');
-          }
+        const identifier = `${profile.username || ''} ${profile.email || ''} ${profile.displayName || ''}`.toLowerCase();
+        setUserRole(identifier.includes('vansh') ? 'vansh' : 'pakhi');
+
+        const isEnabled = setting.success && setting.enabled;
+        setNotificationsEnabled(isEnabled);
+
+        if (isEnabled && 'Notification' in window && Notification.permission === 'default') {
+          Notification.requestPermission().catch(() => {});
         }
-      })
-      .catch((err) => {
-        console.error('Failed to load profile for NotificationManager', err);
-      });
+      } catch (err) {
+        console.error('Failed to load notification config:', err);
+      }
+    };
+
+    syncProfileAndSetting();
+
+    const handleSettingUpdated = (e: Event) => {
+      const customEvent = e as CustomEvent<{ enabled: boolean }>;
+      if (customEvent.detail && typeof customEvent.detail.enabled === 'boolean') {
+        setNotificationsEnabled(customEvent.detail.enabled);
+      } else {
+        syncProfileAndSetting();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncProfileAndSetting();
+      }
+    };
 
     // Listen for in-app alert events
     const handleInApp = (e: Event) => {
@@ -345,8 +321,18 @@ export default function NotificationManager() {
       }
     };
 
+    const settingPoll = setInterval(syncProfileAndSetting, 60000);
+    window.addEventListener('daybyday-notification-setting-updated', handleSettingUpdated);
     window.addEventListener('daybyday-inapp-notification', handleInApp);
-    return () => window.removeEventListener('daybyday-inapp-notification', handleInApp);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      isMounted = false;
+      clearInterval(settingPoll);
+      window.removeEventListener('daybyday-notification-setting-updated', handleSettingUpdated);
+      window.removeEventListener('daybyday-inapp-notification', handleInApp);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   // Auto-dismiss in-app banner after 8 seconds
@@ -360,9 +346,10 @@ export default function NotificationManager() {
 
   // Robust Schedule Checker
   useEffect(() => {
-    if (!userRole) return;
+    if (!userRole || !notificationsEnabled) return;
 
     const checkAndTriggerSchedule = () => {
+      if (!notificationsEnabled) return;
       const now = new Date();
       const hours = now.getHours();
       const minutes = now.getMinutes();
@@ -474,7 +461,7 @@ export default function NotificationManager() {
     checkAndTriggerSchedule();
     const interval = setInterval(checkAndTriggerSchedule, 30000);
     return () => clearInterval(interval);
-  }, [userRole]);
+  }, [userRole, notificationsEnabled]);
 
   if (!inAppAlert) return null;
 
