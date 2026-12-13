@@ -3,7 +3,6 @@ import { Dancing_Script } from 'next/font/google';
 import './globals.css';
 import NotificationManager from '@/components/NotificationManager';
 import PwaRegister from '@/components/PwaRegister';
-import OpeningHeartAnimation from '@/components/OpeningHeartAnimation';
 
 const dancingScript = Dancing_Script({
   subsets: ['latin'],
@@ -45,7 +44,6 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`min-h-screen bg-pink-50/20 ${dancingScript.variable}`}>
-        <OpeningHeartAnimation />
         <NotificationManager />
         <PwaRegister />
         {children}

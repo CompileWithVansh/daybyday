@@ -150,18 +150,6 @@ export default function SettingsPage() {
         <PwaSettingsSection />
       </PinkCard>
 
-      {/* Opening Heart Animation Section */}
-      <PinkCard>
-        <h2 className="text-lg font-semibold text-pink-800 mb-2 flex items-center gap-2">
-          <span>❤️</span> Opening Heart Animation
-        </h2>
-        <p className="text-xs text-pink-600 mb-4 leading-relaxed">
-          The romantic heart drawing animation composed of "I love you" notes. Set how often it plays when you open DayByDay.
-        </p>
-
-        <HeartAnimationSettingsSection />
-      </PinkCard>
-
       {/* Offline Diary & Sync Section */}
       <PinkCard>
         <h2 className="text-lg font-semibold text-pink-800 mb-2 flex items-center gap-2">
@@ -263,86 +251,6 @@ function PwaSettingsSection() {
           </p>
         </div>
       )}
-    </div>
-  );
-}
-
-function HeartAnimationSettingsSection() {
-  const [mode, setMode] = useState('first_3');
-  const [playCount, setPlayCount] = useState(0);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      setMode(localStorage.getItem('daybyday_heart_intro_mode') || 'first_3');
-      setPlayCount(parseInt(localStorage.getItem('daybyday_heart_intro_count') || '0', 10));
-    }
-  }, []);
-
-  const handleModeChange = (newMode: string) => {
-    setMode(newMode);
-    localStorage.setItem('daybyday_heart_intro_mode', newMode);
-  };
-
-  const handleResetCount = () => {
-    localStorage.setItem('daybyday_heart_intro_count', '0');
-    sessionStorage.removeItem('daybyday_heart_session_shown');
-    setPlayCount(0);
-  };
-
-  const handlePreview = () => {
-    window.dispatchEvent(new Event('daybyday-replay-heart-anim'));
-  };
-
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between p-3 bg-pink-50/70 rounded-xl border border-pink-100">
-        <div>
-          <p className="text-xs font-semibold text-pink-900">Preview Heart Animation</p>
-          <p className="text-[11px] text-pink-500">Play the glowing parametric &apos;I love you&apos; heart</p>
-        </div>
-        <button
-          type="button"
-          onClick={handlePreview}
-          className="px-3.5 py-1.5 rounded-xl bg-pink-500 hover:bg-pink-600 text-white text-xs font-semibold shadow-sm active:scale-95 transition-all flex items-center gap-1"
-        >
-          <span>💕</span> Preview
-        </button>
-      </div>
-
-      <div className="space-y-1.5">
-        <label className="text-xs font-semibold text-pink-800">Launch Frequency</label>
-        <div className="grid grid-cols-3 gap-2 text-xs">
-          {[
-            { id: 'first_3', label: 'First 3 Times' },
-            { id: 'always', label: 'Every Open' },
-            { id: 'never', label: 'Disabled' },
-          ].map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => handleModeChange(opt.id)}
-              className={`py-2 px-2 rounded-xl font-medium text-center border transition-all ${
-                mode === opt.id
-                  ? 'bg-pink-500 text-white border-pink-500 shadow-sm'
-                  : 'bg-white text-pink-700 border-pink-200 hover:bg-pink-50'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between text-[11px] text-pink-500 pt-1">
-        <span>Times played on launch: <strong>{playCount}</strong></span>
-        <button
-          type="button"
-          onClick={handleResetCount}
-          className="text-pink-600 hover:underline font-medium"
-        >
-          Reset Counter
-        </button>
-      </div>
     </div>
   );
 }
