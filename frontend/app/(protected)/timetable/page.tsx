@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { PageTransition } from '@/components/PageTransition';
 import { PinkCard } from '@/components/PinkCard';
-import { getTimetable, updateTimetableSlot, seedDefaultTimetable } from '@/actions/timetable.actions';
+import { getTimetable, updateTimetableSlot, seedDefaultTimetable, importTimetableJson } from '@/actions/timetable.actions';
 import { useToast } from '@/components/Toast';
 
 interface SlotData {
@@ -24,13 +24,48 @@ interface SlotData {
 const DAYS_OF_WEEK = ["Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "Monday"];
 
 const DAY_EMOJIS: Record<string, string> = {
+  Monday: "🧠",
+  Tuesday: "📖",
   Wednesday: "📝",
   Thursday: "📚",
   Friday: "🔬",
   Saturday: "💻",
   Sunday: "🧬",
-  Monday: "🧠"
 };
+
+const TIMETABLE_AI_PROMPT = `Convert the attached timetable into valid JSON matching this exact schema (output ONLY the JSON array, no extra text).
+
+Rules:
+- Top-level value must be a JSON array of day objects: { "day": "<Full Weekday Name>", "slots": [ ... ] }.
+- Include every day shown in the timetable (e.g. "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday").
+- Each item in "slots" must follow one of these 3 shapes:
+  1) Class / Lab / Exam slot:
+     {
+       "time": "09:00 - 10:00",
+       "period": "1",
+       "type": "Class",
+       "courseCode": "CS 451",
+       "title": "Optional full subject / lab / exam name",
+       "faculty": "Optional faculty initials or name",
+       "room": "Optional room number",
+       "notes": "Optional extra notes"
+     }
+  2) Break / Lunch slot:
+     {
+       "time": "01:05 - 02:00",
+       "period": "5",
+       "type": "Break",
+       "details": "Lunch / Break"
+     }
+  3) Free slot:
+     {
+       "time": "09:00 - 10:00",
+       "period": "1",
+       "type": "Free",
+       "details": "Free / No Class"
+     }
+- Keep "period" as a string (e.g. "1", "2", "6-9").
+- Omit optional fields (title, faculty, room, notes) if not present in the timetable.`;
 
 // Pastel color generator based on courseCode
 function getCourseColor(courseCode: string | null, type: string | null) {
@@ -55,6 +90,11 @@ export default function TimetablePage() {
   const [editingSlot, setEditingSlot] = useState<SlotData | null>(null);
   const [saving, setSaving] = useState(false);
   const [pressTimeoutId, setPressTimeoutId] = useState<any>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importJsonText, setImportJsonText] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [promptCopied, setPromptCopied] = useState(false);
 
   const startPress = (slot: SlotData) => {
     const timer = setTimeout(() => {
@@ -93,12 +133,39 @@ export default function TimetablePage() {
   useEffect(() => {
     fetchTimetable();
 
-    // Default selectedDay to today's day of week if it is in our cycle
+    // Default selectedDay to today's day of week if present
     const todayName = new Date().toLocaleDateString('en-US', { weekday: 'long' });
-    if (DAYS_OF_WEEK.includes(todayName)) {
+    if (DAYS_OF_WEEK.includes(todayName) || todayName === 'Tuesday') {
       setSelectedDay(todayName);
     }
   }, []);
+
+  const handleCopyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(TIMETABLE_AI_PROMPT);
+      setPromptCopied(true);
+      showToast('AI Prompt copied! Paste it into Gemini or ChatGPT 📋');
+      setTimeout(() => setPromptCopied(false), 3000);
+    } catch {
+      showToast('Unable to copy automatically — please copy manually.', 'error');
+    }
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportError(null);
+    setImporting(true);
+    const result = await importTimetableJson(importJsonText);
+    setImporting(false);
+    if (result.success) {
+      showToast(`Timetable updated (${result.count || 0} slots)! ✨`);
+      setShowImportModal(false);
+      setImportJsonText('');
+      await fetchTimetable();
+    } else {
+      setImportError(result.error || 'Invalid timetable JSON.');
+    }
+  };
 
 
   const handleEditClick = (slot: SlotData) => {
@@ -151,8 +218,15 @@ export default function TimetablePage() {
     setSaving(false);
   };
 
+  // Derive available days dynamically from loaded timetable (preserving slot order)
+  const availableDays = timetable.length > 0
+    ? Array.from(new Set(timetable.map((slot) => slot.day)))
+    : DAYS_OF_WEEK;
+
+  const activeDay = availableDays.includes(selectedDay) ? selectedDay : availableDays[0];
+
   // Filter slots for the selected day
-  const dailySlots = timetable.filter(slot => slot.day === selectedDay);
+  const dailySlots = timetable.filter(slot => slot.day === activeDay);
 
   return (
     <PageTransition>
@@ -170,17 +244,26 @@ export default function TimetablePage() {
               Home
             </Link>
             <h1 className="text-base font-bold text-pink-900 font-sans">
-              Pakhi's College Timetable
+              Pakhi&apos;s College Timetable
             </h1>
-            <div className="w-12" />
+            <button
+              type="button"
+              onClick={() => {
+                setImportError(null);
+                setShowImportModal(true);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-pink-50 hover:bg-pink-100 text-pink-600 text-xs font-semibold border border-pink-200 active:scale-95 transition-all"
+            >
+              Update JSON
+            </button>
           </div>
         </header>
 
         <div className="max-w-md mx-auto px-4 mt-4 space-y-4">
           {/* Day Selector Tabs (Horizontal row of cards) */}
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1 px-0.5">
-            {DAYS_OF_WEEK.map((day) => {
-              const isActive = selectedDay === day;
+            {availableDays.map((day) => {
+              const isActive = activeDay === day;
               return (
                 <button
                   key={day}
@@ -191,7 +274,7 @@ export default function TimetablePage() {
                       : 'bg-white border-pink-100 text-pink-600 hover:bg-pink-50'
                   }`}
                 >
-                  <span className="text-lg mb-0.5">{DAY_EMOJIS[day]}</span>
+                  <span className="text-lg mb-0.5">{DAY_EMOJIS[day] || '📅'}</span>
                   <span className="text-[10px] font-bold tracking-tight">
                     {day.substring(0, 3)}
                   </span>
@@ -448,6 +531,88 @@ export default function TimetablePage() {
                     className="flex-1 py-2.5 bg-gradient-to-b from-pink-400 to-pink-500 text-white rounded-xl font-bold hover:from-pink-500 hover:to-pink-600 transition-all text-xs active:scale-95 shadow-md shadow-pink-100 disabled:opacity-50"
                   >
                     {saving ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Update Timetable via JSON Modal */}
+        {showImportModal && (
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-pink-900/40 backdrop-blur-sm p-4">
+            <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl shadow-xl overflow-hidden border border-pink-100">
+              <div className="px-5 py-4 border-b border-pink-50 bg-pink-50/20 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-pink-900 font-sans">
+                    Update Timetable with AI JSON
+                  </h2>
+                  <p className="text-[10px] text-pink-500 font-medium">
+                    Copy prompt &rarr; paste image in Gemini/ChatGPT &rarr; paste JSON here
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="text-pink-400 hover:text-pink-600 p-1 rounded-full hover:bg-pink-50 transition-colors"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="w-5 h-5">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              <form onSubmit={handleImportSubmit} className="p-5 space-y-4">
+                <div className="p-3 bg-pink-50/70 rounded-xl border border-pink-100 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-pink-900">1. Copy AI Prompt</p>
+                    <p className="text-[11px] text-pink-500 truncate">
+                      Paste with your timetable photo in ChatGPT or Gemini
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyPrompt}
+                    className="flex-shrink-0 px-3 py-1.5 rounded-lg bg-pink-500 hover:bg-pink-600 text-white text-xs font-semibold active:scale-95 transition-all"
+                  >
+                    {promptCopied ? 'Copied ✓' : 'Copy Prompt'}
+                  </button>
+                </div>
+
+                <div>
+                  <label htmlFor="timetable-json-input" className="block text-xs font-semibold text-pink-900 mb-1.5">
+                    2. Paste JSON Result
+                  </label>
+                  <textarea
+                    id="timetable-json-input"
+                    rows={7}
+                    value={importJsonText}
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                    placeholder='[{"day": "Wednesday", "slots": [...]}]'
+                    className="w-full px-3 py-2 border border-pink-200 rounded-xl text-[11px] font-mono text-pink-900 focus:ring-2 focus:ring-pink-300 focus:outline-none bg-pink-50/20 resize-none"
+                  />
+                </div>
+
+                {importError && (
+                  <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-xl p-2.5">
+                    {importError}
+                  </p>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportModal(false)}
+                    className="flex-1 py-2.5 bg-pink-50 text-pink-500 rounded-xl font-bold hover:bg-pink-100 transition-colors text-xs active:scale-95"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={importing}
+                    className="flex-1 py-2.5 bg-gradient-to-b from-pink-400 to-pink-500 text-white rounded-xl font-bold hover:from-pink-500 hover:to-pink-600 transition-all text-xs active:scale-95 shadow-md shadow-pink-100 disabled:opacity-50"
+                  >
+                    {importing ? 'Saving...' : 'Save Timetable'}
                   </button>
                 </div>
               </form>

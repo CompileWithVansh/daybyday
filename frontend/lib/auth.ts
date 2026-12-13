@@ -3,7 +3,13 @@ import { redirect } from 'next/navigation';
 import jwt from 'jsonwebtoken';
 import prisma from './prisma';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
+export function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret || secret === 'your-secret-key') {
+    throw new Error('JWT_SECRET environment variable is not configured.');
+  }
+  return secret;
+}
 
 /**
  * Retrieves the JWT auth token from cookies.
@@ -23,7 +29,7 @@ export async function getCurrentUser() {
   if (!token) return null;
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as { userId: number };
+    const decoded = jwt.verify(token, getJwtSecret()) as { userId: number };
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
     });

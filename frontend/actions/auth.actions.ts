@@ -6,8 +6,7 @@ import { revalidatePath } from 'next/cache';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import prisma from '@/lib/prisma';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key';
+import { getJwtSecret } from '@/lib/auth';
 
 interface LoginResult {
   success: boolean;
@@ -42,7 +41,7 @@ export async function login(
       return { success: false, error: 'Invalid email or password' };
     }
 
-    const token = jwt.sign({ userId: user.id }, JWT_SECRET, {
+    const token = jwt.sign({ userId: user.id }, getJwtSecret(), {
       expiresIn: '30d',
     });
 

@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import prisma from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
 import { ensureAppSettingTable } from '@/lib/app-setting';
+import { parseTimetableJson, type NormalizedTimetableSlot } from '@/lib/timetable-import';
 
 const TIMETABLE_VERSION_KEY = 'timetable_version';
 const CURRENT_TIMETABLE_VERSION = '2026_sem2_v1';
@@ -208,14 +209,24 @@ export async function updateTimetableSlot(
   }
 }
 
+async function replaceTimetableSlots(insertData: NormalizedTimetableSlot[]): Promise<void> {
+  await ensureAppSettingTable();
+  await prisma.timetableSlot.deleteMany({});
+  await prisma.timetableSlot.createMany({ data: insertData });
+  await prisma.appSetting.upsert({
+    where: { key: TIMETABLE_VERSION_KEY },
+    update: { value: CURRENT_TIMETABLE_VERSION },
+    create: { key: TIMETABLE_VERSION_KEY, value: CURRENT_TIMETABLE_VERSION },
+  });
+  revalidatePath('/timetable');
+}
+
 export async function seedDefaultTimetable(): Promise<UpdateTimetableResult> {
   try {
-    await ensureAppSettingTable();
-    await prisma.timetableSlot.deleteMany({});
-
-    const insertData = [];
+    const insertData: NormalizedTimetableSlot[] = [];
     for (const daySchedule of DEFAULT_TIMETABLE) {
       for (const slot of daySchedule.slots) {
+        const type = (slot.type || (slot.courseCode ? 'Class' : 'Free')) as 'Class' | 'Break' | 'Free';
         insertData.push({
           day: daySchedule.day,
           time: slot.time,
@@ -226,27 +237,38 @@ export async function seedDefaultTimetable(): Promise<UpdateTimetableResult> {
           room: slot.room || null,
           notes: slot.notes || null,
           details: slot.details || null,
-          type: slot.type || (slot.courseCode ? 'Class' : 'Free'),
+          type,
         });
       }
     }
 
-    await prisma.timetableSlot.createMany({
-      data: insertData,
-    });
-
-    await prisma.appSetting.upsert({
-      where: { key: TIMETABLE_VERSION_KEY },
-      update: { value: CURRENT_TIMETABLE_VERSION },
-      create: { key: TIMETABLE_VERSION_KEY, value: CURRENT_TIMETABLE_VERSION },
-    });
-
-    revalidatePath('/timetable');
+    await replaceTimetableSlots(insertData);
     return { success: true };
   } catch (error) {
     return {
       success: false,
       error: 'Unable to seed default timetable.',
+    };
+  }
+}
+
+export async function importTimetableJson(rawJson: string): Promise<UpdateTimetableResult & { count?: number }> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    const parsed = parseTimetableJson(rawJson);
+    if (!parsed.success || !parsed.slots) {
+      return { success: false, error: parsed.error || 'Invalid timetable JSON.' };
+    }
+
+    await replaceTimetableSlots(parsed.slots);
+    return { success: true, count: parsed.slots.length };
+  } catch (error) {
+    console.error('Failed to import timetable JSON:', error);
+    return {
+      success: false,
+      error: 'Unable to save imported timetable. Please try again.',
     };
   }
 }
