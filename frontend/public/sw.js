@@ -1,8 +1,7 @@
-const CACHE_NAME = 'daybyday-pwa-v4';
+const CACHE_NAME = 'daybyday-pwa-v5';
 const PRECACHE_ASSETS = [
   '/',
   '/home',
-  '/garden',
   '/diary',
   '/diary/new',
   '/manifest.json',
