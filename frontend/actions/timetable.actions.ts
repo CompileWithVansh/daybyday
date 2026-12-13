@@ -3,6 +3,10 @@
 import { revalidatePath } from 'next/cache';
 import prisma from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
+import { ensureAppSettingTable } from '@/lib/app-setting';
+
+const TIMETABLE_VERSION_KEY = 'timetable_version';
+const CURRENT_TIMETABLE_VERSION = '2026_sem2_v1';
 
 interface TimetableSlotResponse {
   id: number;
@@ -29,73 +33,94 @@ interface UpdateTimetableResult {
   error?: string;
 }
 
-const DEFAULT_TIMETABLE = [
+interface DefaultSlotInput {
+  time: string;
+  period: string;
+  type?: string;
+  details?: string;
+  courseCode?: string;
+  title?: string;
+  faculty?: string;
+  room?: string;
+  notes?: string;
+}
+
+const DEFAULT_TIMETABLE: Array<{ day: string; slots: DefaultSlotInput[] }> = [
   {
-    "day": "Wednesday",
-    "slots": [
-      { "time": "09:00 - 10:00", "period": "1", "type": "Free", "details": "Free / No Class" },
-      { "time": "10:05 - 11:00", "period": "2", "courseCode": "BIO 418", "faculty": "KT", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Zoo/Bot I Sem." },
-      { "time": "11:05 - 12:00", "period": "3", "courseCode": "BIO 407", "faculty": "AS", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Bot I Sem." },
-      { "time": "12:05 - 01:00", "period": "4", "courseCode": "MATH 424", "faculty": "Ms. Megha Sharma", "room": "JM 314", "notes": "Statistics Portion" },
-      { "time": "01:05 - 02:00", "period": "5", "type": "Break", "details": "Lunch / Break" },
-      { "time": "02:05 - 06:00", "period": "6-9", "type": "Free", "details": "Free / No Class" }
-    ]
+    day: 'Wednesday',
+    slots: [
+      { time: '09:00 - 10:00', period: '1', type: 'Class', courseCode: 'BIN 409', title: 'Biophysics and Structural Bioinformatics', faculty: 'MR', room: 'JM 103' },
+      { time: '10:05 - 11:00', period: '2', type: 'Class', courseCode: 'MATH 424', faculty: 'Dr. Manoj Kumar', room: 'JM 103' },
+      { time: '11:05 - 12:00', period: '3', type: 'Class', courseCode: 'BIN 407', title: 'Sequence analysis and Phylogenetics', faculty: 'MR', room: 'JM-103' },
+      { time: '12:05 - 01:00', period: '4', type: 'Class', courseCode: 'CS 452', title: 'Programming with Perl and R', faculty: 'RB', room: 'JM 103' },
+      { time: '01:05 - 02:00', period: '5', type: 'Break', details: 'Lunch / Break' },
+      { time: '02:05 - 03:00', period: '6', type: 'Free', details: 'Free / No Class' },
+      { time: '03:05 - 04:00', period: '7', type: 'Free', details: 'Free / No Class' },
+      { time: '04:05 - 05:00', period: '8', type: 'Free', details: 'Free / No Class' },
+      { time: '05:05 - 06:00', period: '9', type: 'Free', details: 'Free / No Class' },
+    ],
   },
   {
-    "day": "Thursday",
-    "slots": [
-      { "time": "09:00 - 10:00", "period": "1", "type": "Free", "details": "Free / No Class" },
-      { "time": "10:05 - 11:00", "period": "2", "courseCode": "BIO 418", "faculty": "KT", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Zoo/Bot I Sem." },
-      { "time": "11:05 - 12:00", "period": "3", "courseCode": "BIO 407", "faculty": "AS", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Bot I Sem." },
-      { "time": "12:05 - 01:00", "period": "4", "courseCode": "MATH 424", "faculty": "Ms. Megha Sharma Prasad", "room": "JM 314", "notes": "Statistics Portion" },
-      { "time": "01:05 - 02:00", "period": "5", "type": "Break", "details": "Lunch / Break" },
-      { "time": "02:05 - 06:00", "period": "6-9", "courseCode": "BIN 413L", "title": "In Silico Laboratory – I (Database & DBMS)", "faculty": "MR", "room": "JM L-314", "notes": "Lab Session (4 Periods)" }
-    ]
+    day: 'Thursday',
+    slots: [
+      { time: '09:00 - 10:00', period: '1', type: 'Class', courseCode: 'BIN 409', title: 'Biophysics and Structural Bioinformatics', faculty: 'MR', room: 'JM 103' },
+      { time: '10:05 - 11:00', period: '2', type: 'Class', courseCode: 'MATH 424', faculty: 'Dr. Manoj Kumar', room: 'JM 103' },
+      { time: '11:05 - 12:00', period: '3', type: 'Class', courseCode: 'BIN 407', title: 'Sequence analysis and Phylogenetics', faculty: 'MR', room: 'JM-103' },
+      { time: '12:05 - 01:00', period: '4', type: 'Class', courseCode: 'CS 452', title: 'Programming with Perl and R', faculty: 'RB', room: 'JM 103' },
+      { time: '01:05 - 02:00', period: '5', type: 'Break', details: 'Lunch / Break' },
+      { time: '02:05 - 06:00', period: '6-9', type: 'Class', courseCode: 'BIN 411L', title: 'In Silico Lab-II', faculty: 'MR', room: 'JM L-103', notes: 'Lab Session (4 Periods)' },
+    ],
   },
   {
-    "day": "Friday",
-    "slots": [
-      { "time": "09:00 - 10:00", "period": "1", "courseCode": "CS 451", "faculty": "RB", "room": "JM 314" },
-      { "time": "10:05 - 11:00", "period": "2", "courseCode": "BIN 408", "faculty": "MR (Dr. Anukriti Saran)", "room": "JM 314" },
-      { "time": "11:05 - 12:00", "period": "3", "courseCode": "BIO 418", "faculty": "KT", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Zoo/Bot I Sem." },
-      { "time": "12:05 - 01:00", "period": "4", "courseCode": "MATH 424", "faculty": "Ms. Manju Suresh Prasad", "room": "JM 314", "notes": "Mathematics Portion" },
-      { "time": "01:05 - 02:00", "period": "5", "type": "Break", "details": "Lunch / Break" },
-      { "time": "02:05 - 06:00", "period": "6-9", "type": "Free", "details": "Free / No Class" }
-    ]
+    day: 'Friday',
+    slots: [
+      { time: '09:00 - 10:00', period: '1', type: 'Class', courseCode: 'BIN 412', title: 'Omics Bioinformatics', faculty: 'RB', room: 'JM 103' },
+      { time: '10:05 - 11:00', period: '2', type: 'Class', courseCode: 'BIN 409', title: 'Biophysics and Structural Bioinformatics', faculty: 'MR', room: 'JM 103' },
+      { time: '11:05 - 12:00', period: '3', type: 'Class', courseCode: 'BIN 404', title: 'Algorithms in Computational Biology', faculty: 'RB', room: 'JM 103' },
+      { time: '12:05 - 01:00', period: '4', type: 'Free', details: 'Free / No Class' },
+      { time: '01:05 - 02:00', period: '5', type: 'Break', details: 'Lunch / Break' },
+      { time: '02:05 - 06:00', period: '6-9', type: 'Class', courseCode: 'BIN 411L', title: 'In Silico Lab-II', faculty: 'RB', room: 'JM L-103', notes: 'Lab Session (4 Periods)' },
+    ],
   },
   {
-    "day": "Saturday",
-    "slots": [
-      { "time": "09:00 - 10:00", "period": "1", "courseCode": "CS 451", "faculty": "RB", "room": "JM 314" },
-      { "time": "10:05 - 11:00", "period": "2", "courseCode": "BIN 408", "faculty": "MR (Dr. Anukriti Saran)", "room": "JM 314" },
-      { "time": "11:05 - 12:00", "period": "3", "courseCode": "BIO 418", "faculty": "KT", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Zoo/Bot I Sem." },
-      { "time": "12:05 - 01:00", "period": "4", "courseCode": "MATH 424", "faculty": "Ms. Manju Suresh Prasad", "room": "JM 314", "notes": "Mathematics Portion" },
-      { "time": "01:05 - 02:00", "period": "5", "type": "Break", "details": "Lunch / Break" },
-      { "time": "02:05 - 06:00", "period": "6-9", "type": "Free", "details": "Free / No Class" }
-    ]
+    day: 'Saturday',
+    slots: [
+      { time: '09:00 - 10:00', period: '1', type: 'Class', courseCode: 'BIN 412', title: 'Omics Bioinformatics', faculty: 'RB', room: 'JM 103' },
+      { time: '10:05 - 11:00', period: '2', type: 'Class', courseCode: 'BIN 409', title: 'Biophysics and Structural Bioinformatics', faculty: 'MR', room: 'JM 103' },
+      { time: '11:05 - 12:00', period: '3', type: 'Class', courseCode: 'BIN 404', title: 'Algorithms in Computational Biology', faculty: 'RB', room: 'JM 103' },
+      { time: '12:05 - 01:00', period: '4', type: 'Free', details: 'Free / No Class' },
+      { time: '01:05 - 02:00', period: '5', type: 'Break', details: 'Lunch / Break' },
+      { time: '02:05 - 06:00', period: '6-9', type: 'Class', courseCode: 'BIN 411L', title: 'In Silico Lab-II', faculty: 'RB', room: 'JM L-103', notes: 'Lab Session (4 Periods)' },
+    ],
   },
   {
-    "day": "Sunday",
-    "slots": [
-      { "time": "09:00 - 10:00", "period": "1", "courseCode": "CS 451", "faculty": "RB", "room": "JM 314" },
-      { "time": "10:05 - 11:00", "period": "2", "courseCode": "BIO 407", "faculty": "AS", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Bot I Sem." },
-      { "time": "11:05 - 12:00", "period": "3", "courseCode": "BIN 408", "faculty": "MR (Dr. Anukriti Saran)", "room": "JM 314" },
-      { "time": "12:05 - 01:00", "period": "4", "type": "Free", "details": "Free / No Class" },
-      { "time": "01:05 - 02:00", "period": "5", "type": "Break", "details": "Lunch / Break" },
-      { "time": "02:05 - 06:00", "period": "6-9", "courseCode": "BIN 413L", "title": "In Silico Laboratory – I (C Programming & Shell Scripting)", "faculty": "RB", "room": "JM L-314", "notes": "Lab Session (4 Periods)" }
-    ]
+    day: 'Sunday',
+    slots: [
+      { time: '09:00 - 10:00', period: '1', type: 'Class', courseCode: 'BIN 412', title: 'Omics Bioinformatics', faculty: 'RB', room: 'JM 103' },
+      { time: '10:05 - 11:00', period: '2', type: 'Class', courseCode: 'BIN 407', title: 'Sequence analysis and Phylogenetics', faculty: 'MR', room: 'JM-103' },
+      { time: '11:05 - 12:00', period: '3', type: 'Class', courseCode: 'BIN 404', title: 'Algorithms in Computational Biology', faculty: 'RB', room: 'JM 103' },
+      { time: '12:05 - 01:00', period: '4', type: 'Free', details: 'Free / No Class' },
+      { time: '01:05 - 02:00', period: '5', type: 'Break', details: 'Lunch / Break' },
+      { time: '02:05 - 03:00', period: '6', type: 'Free', details: 'Free / No Class' },
+      { time: '03:05 - 04:00', period: '7', type: 'Free', details: 'Free / No Class' },
+      { time: '04:05 - 05:00', period: '8', type: 'Free', details: 'Free / No Class' },
+      { time: '05:05 - 06:00', period: '9', type: 'Free', details: 'Free / No Class' },
+    ],
   },
   {
-    "day": "Monday",
-    "slots": [
-      { "time": "09:00 - 10:00", "period": "1", "courseCode": "CS 451", "faculty": "RB", "room": "JM 314" },
-      { "time": "10:05 - 11:00", "period": "2", "courseCode": "BIO 407", "faculty": "AS", "room": "JM 104 / JM C-104", "notes": "CW MSc BT/AMBT/Bot I Sem." },
-      { "time": "11:05 - 12:00", "period": "3", "courseCode": "BIN 408", "faculty": "MR (Dr. Anukriti Saran)", "room": "JM 314" },
-      { "time": "12:05 - 01:00", "period": "4", "type": "Free", "details": "Free / No Class" },
-      { "time": "01:05 - 02:00", "period": "5", "type": "Break", "details": "Lunch / Break" },
-      { "time": "02:05 - 06:00", "period": "6-9", "courseCode": "BIN 413L", "title": "In Silico Laboratory – I (Operating System)", "faculty": "RB", "room": "JM L-314", "notes": "Lab Session (4 Periods)" }
-    ]
-  }
+    day: 'Monday',
+    slots: [
+      { time: '09:00 - 10:00', period: '1', type: 'Class', courseCode: 'BIN 412', title: 'Omics Bioinformatics', faculty: 'RB', room: 'JM 103' },
+      { time: '10:05 - 11:00', period: '2', type: 'Class', courseCode: 'BIN 407', title: 'Sequence analysis and Phylogenetics', faculty: 'MR', room: 'JM-103' },
+      { time: '11:05 - 12:00', period: '3', type: 'Class', courseCode: 'BIN 404', title: 'Algorithms in Computational Biology', faculty: 'RB', room: 'JM 103' },
+      { time: '12:05 - 01:00', period: '4', type: 'Free', details: 'Free / No Class' },
+      { time: '01:05 - 02:00', period: '5', type: 'Break', details: 'Lunch / Break' },
+      { time: '02:05 - 03:00', period: '6', type: 'Free', details: 'Free / No Class' },
+      { time: '03:05 - 04:00', period: '7', type: 'Free', details: 'Free / No Class' },
+      { time: '04:05 - 05:00', period: '8', type: 'Free', details: 'Free / No Class' },
+      { time: '05:05 - 06:00', period: '9', type: 'Free', details: 'Free / No Class' },
+    ],
+  },
 ];
 
 export async function getTimetable(): Promise<GetTimetableResult> {
@@ -103,23 +128,26 @@ export async function getTimetable(): Promise<GetTimetableResult> {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
-    let slots = await prisma.timetableSlot.findMany({
-      orderBy: [
-        { id: 'asc' } // Orders by sequence of insertion (which will be Wednesday to Monday)
-      ]
+    await ensureAppSettingTable();
+    const versionSetting = await prisma.appSetting.findUnique({
+      where: { key: TIMETABLE_VERSION_KEY },
     });
 
-    // If database has no slots, automatically seed the default timetable
-    if (slots.length === 0) {
+    let slots = await prisma.timetableSlot.findMany({
+      orderBy: [{ id: 'asc' }],
+    });
+
+    // Seed automatically if empty or if a newer default timetable version was deployed
+    if (slots.length === 0 || versionSetting?.value !== CURRENT_TIMETABLE_VERSION) {
       await seedDefaultTimetable();
       slots = await prisma.timetableSlot.findMany({
-        orderBy: [{ id: 'asc' }]
+        orderBy: [{ id: 'asc' }],
       });
     }
 
     return {
       success: true,
-      data: slots.map(slot => ({
+      data: slots.map((slot) => ({
         id: slot.id,
         day: slot.day,
         time: slot.time,
@@ -182,10 +210,9 @@ export async function updateTimetableSlot(
 
 export async function seedDefaultTimetable(): Promise<UpdateTimetableResult> {
   try {
-    // Delete existing slots
+    await ensureAppSettingTable();
     await prisma.timetableSlot.deleteMany({});
 
-    // Bulk create
     const insertData = [];
     for (const daySchedule of DEFAULT_TIMETABLE) {
       for (const slot of daySchedule.slots) {
@@ -193,19 +220,25 @@ export async function seedDefaultTimetable(): Promise<UpdateTimetableResult> {
           day: daySchedule.day,
           time: slot.time,
           period: String(slot.period),
-          courseCode: (slot as any).courseCode || null,
-          title: (slot as any).title || null,
-          faculty: (slot as any).faculty || null,
-          room: (slot as any).room || null,
-          notes: (slot as any).notes || null,
-          details: (slot as any).details || null,
-          type: (slot as any).type || ((slot as any).courseCode ? 'Class' : 'Free'),
+          courseCode: slot.courseCode || null,
+          title: slot.title || null,
+          faculty: slot.faculty || null,
+          room: slot.room || null,
+          notes: slot.notes || null,
+          details: slot.details || null,
+          type: slot.type || (slot.courseCode ? 'Class' : 'Free'),
         });
       }
     }
 
     await prisma.timetableSlot.createMany({
       data: insertData,
+    });
+
+    await prisma.appSetting.upsert({
+      where: { key: TIMETABLE_VERSION_KEY },
+      update: { value: CURRENT_TIMETABLE_VERSION },
+      create: { key: TIMETABLE_VERSION_KEY, value: CURRENT_TIMETABLE_VERSION },
     });
 
     revalidatePath('/timetable');

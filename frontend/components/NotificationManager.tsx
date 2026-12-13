@@ -3,6 +3,18 @@
 import { useEffect, useState } from 'react';
 import { getProfile } from '@/actions/auth.actions';
 import { getNotificationsEnabled } from '@/actions/notification.actions';
+import { getTimetable } from '@/actions/timetable.actions';
+
+interface TimetableSlotSummary {
+  day: string;
+  time: string;
+  period: string;
+  courseCode: string | null;
+  title: string | null;
+  room: string | null;
+  notes: string | null;
+  type: string | null;
+}
 
 const STORAGE_KEYS = {
   SENT_TODAY: 'daybyday_sent_notifications',
@@ -265,6 +277,7 @@ export function getRotatedMessage(pool: string[], replacements?: Record<string, 
 export default function NotificationManager() {
   const [userRole, setUserRole] = useState<'vansh' | 'pakhi' | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(false);
+  const [timetableSlots, setTimetableSlots] = useState<TimetableSlotSummary[]>([]);
   const [inAppAlert, setInAppAlert] = useState<{ title: string; body: string } | null>(null);
 
   useEffect(() => {
@@ -280,10 +293,21 @@ export default function NotificationManager() {
         if (!isMounted || !profile) return;
 
         const identifier = `${profile.username || ''} ${profile.email || ''} ${profile.displayName || ''}`.toLowerCase();
-        setUserRole(identifier.includes('vansh') ? 'vansh' : 'pakhi');
+        const role = identifier.includes('vansh') ? 'vansh' : 'pakhi';
+        setUserRole(role);
 
         const isEnabled = setting.success && setting.enabled;
         setNotificationsEnabled(isEnabled);
+
+        if (isEnabled && role === 'pakhi') {
+          getTimetable()
+            .then((tt) => {
+              if (isMounted && tt.success && tt.data) {
+                setTimetableSlots(tt.data);
+              }
+            })
+            .catch(() => {});
+        }
 
         if (isEnabled && 'Notification' in window && Notification.permission === 'default') {
           Notification.requestPermission().catch(() => {});
@@ -392,43 +416,48 @@ export default function NotificationManager() {
       }
 
       // ============================================
-      // PAKHI'S SIDE (User 2) - HOSTEL MODE
+      // PAKHI'S SIDE (User 2) - LIVE TIMETABLE MODE
       // ============================================
       if (userRole === 'pakhi') {
-        // 1. Morning Class Alert (10:00 AM - 1:00 PM window)
-        if (hours >= 10 && hours < 13 && !sentToday['class_pakhi']) {
-          if (dayName !== 'Tuesday') {
-            markSent('class_pakhi');
-            let subject = 'CS 451';
-            let room = 'JM 314';
-            if (dayName === 'Wednesday' || dayName === 'Thursday') {
-              subject = 'BIO 418';
-              room = 'JM 104';
-            }
-            const body = getRotatedMessage(CLASS_POOLS_PAKHI, { subject, room });
-            sendLocalNotification('📚 Class Time!', body);
-          }
+        const todaysClasses = timetableSlots.filter(
+          (s) => s.day === dayName && (s.type === 'Class' || (!s.type && s.courseCode))
+        );
+        const morningSlot = todaysClasses.find((s) => ['1', '2', '3', '4'].includes(String(s.period)));
+        const labSlot = todaysClasses.find(
+          (s) =>
+            String(s.period) === '6-9' ||
+            (s.notes || '').toLowerCase().includes('lab') ||
+            (s.title || '').toLowerCase().includes('lab') ||
+            (s.courseCode || '').toUpperCase().endsWith('L')
+        );
+
+        // 1. Morning Class Alert (9:00 AM - 1:00 PM window)
+        if (hours >= 9 && hours < 13 && !sentToday['class_pakhi'] && morningSlot) {
+          markSent('class_pakhi');
+          const subject = morningSlot.title
+            ? `${morningSlot.courseCode || ''} (${morningSlot.title})`.trim()
+            : morningSlot.courseCode || 'Class';
+          const room = morningSlot.room || 'JM 103';
+          const body = getRotatedMessage(CLASS_POOLS_PAKHI, { subject, room });
+          sendLocalNotification('📚 Class Time!', body);
         }
 
         // 2. Evening Lab Alert (2:00 PM - 5:00 PM window)
-        if (hours >= 14 && hours < 17 && !sentToday['lab_pakhi']) {
-          if (['Thursday', 'Sunday', 'Monday'].includes(dayName)) {
-            markSent('lab_pakhi');
-            let lab = 'BIN 413L (Database)';
-            if (dayName === 'Sunday') lab = 'BIN 413L (C Programming)';
-            if (dayName === 'Monday') lab = 'BIN 413L (Operating System)';
-            const body = getRotatedMessage(LAB_POOLS_PAKHI, { lab, room: 'JM L-314' });
-            sendLocalNotification('🔬 Lab Session Starting!', body);
-          }
+        if (hours >= 14 && hours < 17 && !sentToday['lab_pakhi'] && labSlot) {
+          markSent('lab_pakhi');
+          const lab = labSlot.title
+            ? `${labSlot.courseCode || ''} (${labSlot.title})`.trim()
+            : labSlot.courseCode || 'In Silico Lab-II';
+          const room = labSlot.room || 'JM L-103';
+          const body = getRotatedMessage(LAB_POOLS_PAKHI, { lab, room });
+          sendLocalNotification('🔬 Lab Session Starting!', body);
         }
 
         // 3. Evening Lab Completion Alert (6:00 PM - 8:00 PM window)
-        if (hours >= 18 && hours < 20 && !sentToday['lab_finished_pakhi']) {
-          if (['Thursday', 'Sunday', 'Monday'].includes(dayName)) {
-            markSent('lab_finished_pakhi');
-            const body = getRotatedMessage(LAB_FINISHED_POOLS_PAKHI);
-            sendLocalNotification('🥰 Lab is Over!', body);
-          }
+        if (hours >= 18 && hours < 20 && !sentToday['lab_finished_pakhi'] && labSlot) {
+          markSent('lab_finished_pakhi');
+          const body = getRotatedMessage(LAB_FINISHED_POOLS_PAKHI);
+          sendLocalNotification('🥰 Lab is Over!', body);
         }
 
         // 4. Talk Reminder (8:30 PM - 10:00 PM window)
@@ -461,7 +490,7 @@ export default function NotificationManager() {
     checkAndTriggerSchedule();
     const interval = setInterval(checkAndTriggerSchedule, 30000);
     return () => clearInterval(interval);
-  }, [userRole, notificationsEnabled]);
+  }, [userRole, notificationsEnabled, timetableSlots]);
 
   if (!inAppAlert) return null;
 

@@ -3,22 +3,9 @@
 import { revalidatePath } from 'next/cache';
 import prisma from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/auth';
+import { ensureAppSettingTable } from '@/lib/app-setting';
 
 const NOTIFICATIONS_ENABLED_KEY = 'notifications_enabled';
-
-let tableEnsured = false;
-
-async function ensureAppSettingTable() {
-  if (tableEnsured) return;
-  await prisma.$executeRawUnsafe(`
-    CREATE TABLE IF NOT EXISTS "AppSetting" (
-      "key" TEXT NOT NULL PRIMARY KEY,
-      "value" TEXT NOT NULL,
-      "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  tableEnsured = true;
-}
 
 function isVanshUser(user: { username: string; email: string; displayName: string }): boolean {
   const identifier = `${user.username || ''} ${user.email || ''} ${user.displayName || ''}`.toLowerCase();
