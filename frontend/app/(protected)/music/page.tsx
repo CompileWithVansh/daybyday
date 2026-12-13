@@ -22,7 +22,12 @@ import {
   type MusicChatDTO,
   type YouTubeSearchResultDTO,
 } from '@/actions/music.actions';
-import { computeSyncedPositionSec, formatMusicDuration } from '@/lib/music-helpers';
+import {
+  computeSyncedPositionSec,
+  extractSpotifyPlaylistId,
+  extractYouTubeVideoId,
+  formatMusicDuration,
+} from '@/lib/music-helpers';
 import { MUSIC_CHANNEL } from '@/lib/realtime';
 
 interface YTPlayerInstance {
@@ -79,10 +84,8 @@ export default function MusicRoomPage() {
   const [pusherActive, setPusherActive] = useState(false);
   const [ytConfigured, setYtConfigured] = useState(false);
 
-  // Mobile switch: Playlists (Left) | Chat (Right)
-  const [mobileSection, setMobileSection] = useState<'playlists' | 'chat'>('playlists');
-  // Collapsible tools panel (so screen stays super clean by default)
-  const [openTool, setOpenTool] = useState<'none' | 'search' | 'spotify'>('none');
+  // Two clean tabs only: Playlists | Chat (Player moves to bottom on Playlists, top on Chat)
+  const [activeTab, setActiveTab] = useState<'playlists' | 'chat'>('playlists');
 
   // Player & audio unlock state
   const [ytReady, setYtReady] = useState(false);
@@ -93,16 +96,14 @@ export default function MusicRoomPage() {
   const [driftSec, setDriftSec] = useState<number | null>(null);
   const [expandedVideo, setExpandedVideo] = useState(false);
 
-  // Inputs & Search Results
-  const [chatInput, setChatInput] = useState('');
-  const [sendingChat, setSendingChat] = useState(false);
-  const [spotifyUrl, setSpotifyUrl] = useState('');
-  const [importingSpotify, setImportingSpotify] = useState(false);
-  const [searchOrLinkInput, setSearchOrLinkInput] = useState('');
-  const [searchingTrack, setSearchingTrack] = useState(false);
+  // Unified bar input (Search song / YT URL / Spotify playlist) + Chat
+  const [barInput, setBarInput] = useState('');
+  const [barBusy, setBarBusy] = useState(false);
   const [searchResults, setSearchResults] = useState<YouTubeSearchResultDTO[]>([]);
   const [linkingTrackId, setLinkingTrackId] = useState<number | null>(null);
   const [attachUrlInput, setAttachUrlInput] = useState('');
+  const [chatInput, setChatInput] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -121,7 +122,7 @@ export default function MusicRoomPage() {
 
   const showStatus = useCallback((msg: string) => {
     setFeedback(msg);
-    setTimeout(() => setFeedback(null), 5000);
+    setTimeout(() => setFeedback(null), 4500);
   }, []);
 
   const unlockAudioOnGesture = useCallback(() => {
@@ -330,7 +331,7 @@ export default function MusicRoomPage() {
         }
       } else {
         setLoading(false);
-        showStatus(snap.error || 'Could not load Music Room');
+        showStatus(snap.error || 'Could not load Two Beats');
       }
     }
 
@@ -390,12 +391,12 @@ export default function MusicRoomPage() {
           },
           onError: (e) => {
             if (e.data === 101 || e.data === 150) {
-              showStatus('This upload restricts embedded playback — pick another version from search.');
+              showStatus('This upload blocks embedding — pick another search result or link.');
               if (roomStateRef.current?.activeTrackId) {
                 setLinkingTrackId(roomStateRef.current.activeTrackId);
               }
             } else {
-              showStatus(`Player error (${e.data}). Tap ▾/▴ or pick another version.`);
+              showStatus(`Player error (${e.data}). Try another song.`);
             }
           },
         },
@@ -464,8 +465,10 @@ export default function MusicRoomPage() {
   }, []);
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, mobileSection]);
+    if (activeTab === 'chat') {
+      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, activeTab]);
 
   const handleTogglePlayPause = async () => {
     unlockAudioOnGesture();
@@ -528,12 +531,17 @@ export default function MusicRoomPage() {
     }
   };
 
-  const handleForceResync = () => {
+  // Tapping the center title ("Two Beats 🎧") syncs playback cleanly
+  const handleTitleSync = async () => {
     unlockAudioOnGesture();
-    if (!roomStateRef.current) return;
-    applyRemoteRoomState(roomStateRef.current, true);
+    const latest = await pollMusicRoomDelta(lastChatIdRef.current);
+    if (latest.success && latest.roomState) {
+      applyRemoteRoomState(latest.roomState, true);
+    } else if (roomStateRef.current) {
+      applyRemoteRoomState(roomStateRef.current, true);
+    }
     setNeedsTapToPlay(false);
-    showStatus('Synced! 🔄');
+    showStatus('Synced together! ✨');
   };
 
   const handlePlayTrack = async (trackId: number) => {
@@ -576,35 +584,34 @@ export default function MusicRoomPage() {
     }
   };
 
-  const handleImportSpotify = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!spotifyUrl.trim() || importingSpotify) return;
-    setImportingSpotify(true);
+  // Unified bar handler: auto-handles Spotify playlist URL, YouTube URL, OR song name search
+  const runUnifiedBarAction = async (mode: 'auto' | 'import') => {
+    const val = barInput.trim();
+    if (!val || barBusy) return;
+
+    setBarBusy(true);
     try {
-      const res = await importSpotifyPlaylist(spotifyUrl.trim());
-      if (res.success && res.playlist) {
-        setSpotifyUrl('');
-        setOpenTool('none');
-        await refreshPlaylists();
-        setExpandedPlaylistId(res.playlist.id);
-        showStatus(`Imported "${res.playlist.name}" (${res.playlist.tracks.length} songs)! ✨`);
-      } else {
-        showStatus(res.error || 'Could not import Spotify playlist.');
+      const spotifyId = extractSpotifyPlaylistId(val);
+      if (mode === 'import' || spotifyId) {
+        if (!spotifyId) {
+          showStatus('Paste a Spotify playlist link (open.spotify.com/playlist/...) to import!');
+          return;
+        }
+        const res = await importSpotifyPlaylist(val);
+        if (res.success && res.playlist) {
+          setBarInput('');
+          setSearchResults([]);
+          await refreshPlaylists();
+          setExpandedPlaylistId(res.playlist.id);
+          showStatus(`Imported "${res.playlist.name}" (${res.playlist.tracks.length} songs)! ✨`);
+        } else {
+          showStatus(res.error || 'Could not import Spotify playlist.');
+        }
+        return;
       }
-    } finally {
-      setImportingSpotify(false);
-    }
-  };
 
-  const handleSearchOrAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    unlockAudioOnGesture();
-    const val = searchOrLinkInput.trim();
-    if (!val || searchingTrack) return;
-
-    setSearchingTrack(true);
-    try {
-      if (val.includes('youtube.com') || val.includes('youtu.be')) {
+      unlockAudioOnGesture();
+      if (extractYouTubeVideoId(val)) {
         const res = await addYouTubeTrackToRoom({
           youtubeUrl: val,
           playlistId: expandedPlaylistId,
@@ -612,9 +619,8 @@ export default function MusicRoomPage() {
           clientId: clientIdRef.current,
         });
         if (res.success && res.roomState) {
-          setSearchOrLinkInput('');
+          setBarInput('');
           setSearchResults([]);
-          setOpenTool('none');
           applyRemoteRoomState(res.roomState, true);
           await refreshPlaylists();
         } else {
@@ -627,13 +633,13 @@ export default function MusicRoomPage() {
       if (res.success && res.results) {
         setSearchResults(res.results);
         if (res.results.length === 0) {
-          showStatus('No embeddable songs found. Try different keywords.');
+          showStatus('No songs found. Try another search.');
         }
       } else {
         showStatus(res.error || 'Search unavailable.');
       }
     } finally {
-      setSearchingTrack(false);
+      setBarBusy(false);
     }
   };
 
@@ -679,7 +685,7 @@ export default function MusicRoomPage() {
   };
 
   const handleClearChat = async () => {
-    if (!confirm('Clear Music Room chat history?')) return;
+    if (!confirm('Clear chat history?')) return;
     const res = await clearMusicChat();
     if (res.success) {
       setMessages([]);
@@ -694,8 +700,8 @@ export default function MusicRoomPage() {
       if (res.success) {
         showStatus(
           res.sentCount && res.sentCount > 0
-            ? 'Lock-screen invite sent! 🎧'
-            : 'Room ready — partner needs Lock-Screen Notifications enabled in Settings.'
+            ? 'Invite sent to partner lock screen! 🫶'
+            : 'Room ready (partner push notifications are off).'
         );
       } else {
         showStatus(res.error || 'Could not send invite.');
@@ -708,207 +714,308 @@ export default function MusicRoomPage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0B0B10] flex items-center justify-center p-4">
-        <p className="text-pink-300 text-sm font-medium">Opening Music Room... 🎧</p>
+        <p className="text-pink-300 text-sm font-medium">Tuning Two Beats... 🎧</p>
       </div>
     );
   }
 
   return (
     <PageTransition>
-      {/* Dark Apple Crystal Workspace */}
       <div className="min-h-screen bg-[#0B0B10] text-zinc-100 relative overflow-x-hidden">
-        {/* Ambient Soft Glow */}
+        {/* Ambient Dark Crystal Glow */}
         <div className="pointer-events-none fixed inset-0 overflow-hidden">
           <div className="absolute -top-24 -left-16 w-72 h-72 rounded-full bg-rose-600/15 blur-3xl" />
           <div className="absolute top-1/3 -right-16 w-72 h-72 rounded-full bg-fuchsia-600/10 blur-3xl" />
         </div>
 
-        <div className="relative z-10 p-3 sm:p-4 pb-60 max-w-5xl mx-auto space-y-3">
-          {/* Top Bar */}
+        <div
+          className={`relative z-10 p-3 sm:p-4 max-w-xl mx-auto space-y-3 ${
+            activeTab === 'playlists' ? 'pb-52' : 'pb-24'
+          }`}
+        >
+          {/* ROW 1: Back | Center Title (= Tap to Sync) | Cute Invite Icon */}
           <div className="flex items-center justify-between gap-2 backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl px-3.5 py-2.5 shadow-lg">
             <Link
               href="/settings"
-              className="text-pink-300 hover:text-white text-xs font-semibold flex items-center gap-1"
+              className="text-pink-300 hover:text-white text-xs font-semibold shrink-0"
             >
-              ← Settings
+              ← Back
             </Link>
-            <h1 className="text-sm font-bold text-white tracking-tight">🎧 Music Room</h1>
-            <div className="flex items-center gap-1.5">
+
+            <button
+              type="button"
+              onClick={handleTitleSync}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-full hover:bg-white/10 active:scale-95 transition-all"
+              title="Tap to sync playback together"
+            >
               <span
-                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
-                  pusherActive
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30'
-                    : 'bg-white/10 text-zinc-300 border-white/15'
+                className={`w-2 h-2 rounded-full ${
+                  pusherActive ? 'bg-emerald-400 animate-pulse' : 'bg-pink-400'
                 }`}
-              >
-                {pusherActive ? '⚡ Live' : '🔄 Sync'}
+              />
+              <span className="text-sm font-bold tracking-tight text-white">
+                Two Beats 💕
               </span>
-              <button
-                type="button"
-                onClick={handleInvite}
-                disabled={inviting}
-                className="text-[11px] px-2.5 py-1 rounded-full bg-pink-500 hover:bg-pink-400 text-white font-semibold active:scale-95 transition-all disabled:opacity-50"
-              >
-                {inviting ? '...' : 'Invite'}
-              </button>
-            </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleInvite}
+              disabled={inviting}
+              className="w-8 h-8 rounded-full bg-pink-500/20 hover:bg-pink-500/35 border border-pink-400/40 text-pink-200 flex items-center justify-center active:scale-90 transition-all disabled:opacity-50 text-xs font-bold shrink-0"
+              aria-label="Invite partner"
+              title="Invite partner"
+            >
+              {inviting ? '…' : '🫶+'}
+            </button>
           </div>
 
           {feedback && (
-            <div className="p-2.5 rounded-xl backdrop-blur-xl bg-white/10 border border-pink-400/30 text-xs text-pink-200 text-center font-medium">
+            <div className="p-2 rounded-xl backdrop-blur-xl bg-white/10 border border-pink-400/30 text-xs text-pink-200 text-center font-medium">
               {feedback}
             </div>
           )}
 
-          {/* Compact Action Strip: Mobile Tab Toggle + Collapsible Search / Spotify Buttons */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex md:hidden flex-1 bg-white/[0.06] border border-white/10 p-1 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setMobileSection('playlists')}
-                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                  mobileSection === 'playlists' ? 'bg-white/15 text-white' : 'text-zinc-400'
-                }`}
-              >
-                🎵 Playlists ({playlists.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileSection('chat')}
-                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${
-                  mobileSection === 'chat' ? 'bg-white/15 text-white' : 'text-zinc-400'
-                }`}
-              >
-                💬 Chat ({messages.length})
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setOpenTool((t) => (t === 'search' ? 'none' : 'search'))}
-                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
-                  openTool === 'search'
-                    ? 'bg-pink-500 text-white border-pink-400'
-                    : 'bg-white/[0.06] text-zinc-200 border-white/10 hover:bg-white/10'
-                }`}
-              >
-                🔍 Search
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpenTool((t) => (t === 'spotify' ? 'none' : 'spotify'))}
-                className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
-                  openTool === 'spotify'
-                    ? 'bg-emerald-600 text-white border-emerald-400'
-                    : 'bg-white/[0.06] text-zinc-200 border-white/10 hover:bg-white/10'
-                }`}
-              >
-                💚 Import
-              </button>
-            </div>
+          {/* ROW 2: ONLY Two Tabs (Playlists | Chat) */}
+          <div className="flex backdrop-blur-xl bg-white/[0.06] border border-white/10 p-1 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => setActiveTab('playlists')}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all ${
+                activeTab === 'playlists'
+                  ? 'bg-white/15 text-white shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              🎵 Playlists ({playlists.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all ${
+                activeTab === 'chat'
+                  ? 'bg-white/15 text-white shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              💬 Chat ({messages.length})
+            </button>
           </div>
 
-          {/* Collapsible Drawer 1: Song Search / YouTube Link */}
-          {openTool === 'search' && (
-            <div className="backdrop-blur-2xl bg-white/[0.07] border border-white/15 rounded-2xl p-3 space-y-2.5 shadow-xl">
-              <form onSubmit={handleSearchOrAdd} className="flex gap-2">
-                <input
-                  type="text"
-                  value={searchOrLinkInput}
-                  onChange={(e) => setSearchOrLinkInput(e.target.value)}
-                  placeholder="Search song name or paste YouTube link..."
-                  className="flex-1 px-3 py-2 text-xs bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
-                  autoFocus
-                />
-                <button
-                  type="submit"
-                  disabled={!searchOrLinkInput.trim() || searchingTrack}
-                  className="px-4 py-2 bg-pink-500 text-white text-xs font-semibold rounded-xl disabled:opacity-50"
-                >
-                  {searchingTrack ? '...' : 'Go'}
-                </button>
-              </form>
+          {/* PERSISTENT PLAYER: In-flow at TOP when on Chat tab, docked at BOTTOM when on Playlists tab */}
+          <div
+            className={
+              activeTab === 'chat'
+                ? 'relative z-20'
+                : 'fixed bottom-16 left-0 right-0 z-40 px-3 pb-2 pointer-events-none'
+            }
+          >
+            <div
+              className={`${
+                activeTab === 'chat'
+                  ? 'w-full'
+                  : 'max-w-xl mx-auto pointer-events-auto shadow-[0_12px_40px_rgba(0,0,0,0.7)]'
+              } relative overflow-hidden rounded-3xl backdrop-blur-2xl bg-[#161622]/85 border border-white/15 ring-1 ring-white/10 p-3 space-y-2`}
+            >
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/35 to-transparent" />
 
-              {!ytConfigured && (
-                <p className="text-[11px] text-zinc-400">
-                  Add <code className="text-pink-300">YOUTUBE_API_KEY</code> in Vercel to search songs by name (or paste any YouTube URL directly).
-                </p>
+              {(needsTapToPlay || (!audioUnlocked && roomState?.isPlaying)) && (
+                <button
+                  type="button"
+                  onClick={handleTitleSync}
+                  className="w-full py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-bold shadow-sm"
+                >
+                  🔊 Tap to enable &amp; sync audio
+                </button>
               )}
 
-              {searchResults.length > 0 && (
-                <div className="divide-y divide-white/10 max-h-64 overflow-y-auto rounded-xl bg-black/30">
-                  {searchResults.map((item) => (
-                    <div
-                      key={item.videoId}
-                      className="flex items-center justify-between gap-2.5 p-2 hover:bg-white/[0.05]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handlePickSearchResult(item, false)}
-                        className="flex items-center gap-2.5 flex-1 text-left min-w-0"
+              <div className="flex items-center gap-3">
+                {/* Persistent visible YouTube mini-screen (never unmounts when switching tabs) */}
+                <div
+                  className={`relative rounded-xl overflow-hidden bg-black shrink-0 border border-white/15 shadow-md transition-all ${
+                    expandedVideo ? 'w-32 h-24' : 'w-14 h-11'
+                  }`}
+                >
+                  <div id="yt-sync-player" className="w-full h-full" />
+                </div>
+
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-white truncate">
+                    {roomState?.trackTitle || 'Pick a song from Playlists'}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 truncate">
+                    {roomState?.trackArtist || 'Tap Two Beats 💕 at top anytime to sync'}
+                  </p>
+                  <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-0.5">
+                    {roomState?.updatedByName && <span>By {roomState.updatedByName}</span>}
+                    {driftSec !== null && roomState?.youtubeVideoId && (
+                      <span
+                        className={
+                          driftSec <= 1.5
+                            ? 'text-emerald-400 font-semibold'
+                            : 'text-amber-400 font-semibold'
+                        }
                       >
-                        <img
-                          src={item.coverUrl}
-                          alt={item.title}
-                          className="w-10 h-10 rounded-lg object-cover shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">{item.title}</p>
-                          <p className="text-[11px] text-zinc-400 truncate">{item.artist}</p>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handlePickSearchResult(item, true)}
-                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-pink-500 text-[10px] font-semibold text-zinc-200 hover:text-white shrink-0"
-                      >
-                        + Queue
-                      </button>
-                    </div>
-                  ))}
+                        • {driftSec <= 1.5 ? '● Synced' : `${driftSec}s drift`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSkip('prev')}
+                    className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
+                    aria-label="Previous track"
+                  >
+                    ⏮
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePlayPause}
+                    disabled={!roomState?.youtubeVideoId}
+                    className="w-10 h-10 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center shadow-md active:scale-90 transition-all disabled:opacity-35 text-sm font-bold"
+                    aria-label={roomState?.isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {roomState?.isPlaying ? '⏸' : '▶'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSkip('next')}
+                    className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
+                    aria-label="Next track"
+                  >
+                    ⏭
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedVideo((v) => !v)}
+                    className="w-7 h-7 rounded-full bg-white/10 border border-white/10 flex items-center justify-center text-[10px] text-zinc-300"
+                    title="Resize video preview"
+                  >
+                    {expandedVideo ? '▾' : '▴'}
+                  </button>
+                </div>
+              </div>
+
+              {roomState?.youtubeVideoId && (
+                <div className="flex items-center gap-2 px-0.5">
+                  <span className="text-[10px] text-zinc-400 font-mono w-8">
+                    {formatMusicDuration(displayPos)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))}
+                    value={Math.min(
+                      Math.floor(displayPos),
+                      Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))
+                    )}
+                    onChange={(e) => handleSeek(Number(e.target.value))}
+                    className="flex-1 accent-pink-400 h-1 cursor-pointer"
+                    aria-label="Seek track position"
+                  />
+                  <span className="text-[10px] text-zinc-400 font-mono w-8 text-right">
+                    {formatMusicDuration(displayDuration || roomState.durationSec)}
+                  </span>
                 </div>
               )}
             </div>
-          )}
+          </div>
 
-          {/* Collapsible Drawer 2: Import Spotify Playlist */}
-          {openTool === 'spotify' && (
-            <form
-              onSubmit={handleImportSpotify}
-              className="backdrop-blur-2xl bg-white/[0.07] border border-white/15 rounded-2xl p-3 space-y-2 shadow-xl"
-            >
-              <p className="text-xs font-semibold text-emerald-300">
-                Import Public Spotify Playlist
-              </p>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={spotifyUrl}
-                  onChange={(e) => setSpotifyUrl(e.target.value)}
-                  placeholder="https://open.spotify.com/playlist/..."
-                  className="flex-1 px-3 py-2 text-xs bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-emerald-400"
-                  autoFocus
-                />
-                <button
-                  type="submit"
-                  disabled={!spotifyUrl.trim() || importingSpotify}
-                  className="px-4 py-2 bg-emerald-600 text-white text-xs font-semibold rounded-xl disabled:opacity-50"
-                >
-                  {importingSpotify ? '...' : 'Import'}
-                </button>
-              </div>
-            </form>
-          )}
+          {/* TAB 1 CONTENT: ROW 3 (Unified Search + Right-side Import sharing one bar) + Playlists */}
+          {activeTab === 'playlists' ? (
+            <div className="space-y-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runUnifiedBarAction('auto');
+                }}
+                className="backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl p-2 space-y-2 shadow-md"
+              >
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={barInput}
+                    onChange={(e) => setBarInput(e.target.value)}
+                    placeholder={
+                      ytConfigured
+                        ? 'Search song, YT link, or Spotify playlist...'
+                        : 'Paste YT link or Spotify playlist...'
+                    }
+                    className="flex-1 min-w-0 px-3 py-2 text-xs bg-black/40 border border-white/10 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!barInput.trim() || barBusy}
+                    className="px-3 py-2 bg-pink-500 hover:bg-pink-400 text-white text-xs font-semibold rounded-xl disabled:opacity-45 shrink-0"
+                    title="Search / Play"
+                  >
+                    {barBusy ? '…' : '🔍'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runUnifiedBarAction('import')}
+                    disabled={!barInput.trim() || barBusy}
+                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl disabled:opacity-45 shrink-0"
+                    title="Import Spotify Playlist"
+                  >
+                    💚 Import
+                  </button>
+                </div>
 
-          {/* Main Split View: Playlists on LEFT, Live Chat on RIGHT */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
-            {/* LEFT: Playlists */}
-            <div
-              className={`md:col-span-7 space-y-2.5 ${
-                mobileSection === 'playlists' ? 'block' : 'hidden md:block'
-              }`}
-            >
+                {!ytConfigured && (
+                  <p className="text-[10px] text-zinc-400 px-1">
+                    Tip: Add <code className="text-pink-300">YOUTUBE_API_KEY</code> in Vercel to search by name (YT &amp; Spotify links already work!).
+                  </p>
+                )}
+
+                {searchResults.length > 0 && (
+                  <div className="divide-y divide-white/10 max-h-60 overflow-y-auto rounded-xl bg-black/40 border border-white/10">
+                    <div className="flex items-center justify-between px-3 py-1.5 text-[10px] text-zinc-400">
+                      <span>Search Results</span>
+                      <button
+                        type="button"
+                        onClick={() => setSearchResults([])}
+                        className="text-zinc-300 hover:text-white"
+                      >
+                        ✕ Close
+                      </button>
+                    </div>
+                    {searchResults.map((item) => (
+                      <div
+                        key={item.videoId}
+                        className="flex items-center justify-between gap-2 p-2 hover:bg-white/[0.05]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handlePickSearchResult(item, false)}
+                          className="flex items-center gap-2.5 flex-1 text-left min-w-0"
+                        >
+                          <img
+                            src={item.coverUrl}
+                            alt={item.title}
+                            className="w-9 h-9 rounded-lg object-cover shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">{item.title}</p>
+                            <p className="text-[10px] text-zinc-400 truncate">{item.artist}</p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePickSearchResult(item, true)}
+                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-pink-500 text-[10px] font-semibold text-zinc-200 hover:text-white shrink-0"
+                        >
+                          + Queue
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </form>
+
               {linkingTrackId && (
                 <form
                   onSubmit={handleAttachYouTube}
@@ -916,7 +1023,7 @@ export default function MusicRoomPage() {
                 >
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-semibold text-amber-200">
-                      Link YouTube URL for this song
+                      Attach YouTube link for this song
                     </p>
                     <button
                       type="button"
@@ -938,19 +1045,18 @@ export default function MusicRoomPage() {
                       type="submit"
                       className="px-3 py-1.5 bg-amber-500 text-black text-xs font-bold rounded-lg"
                     >
-                      Save &amp; Play
+                      Play
                     </button>
                   </div>
                 </form>
               )}
 
               {playlists.length === 0 ? (
-                <div className="text-center py-10 backdrop-blur-xl bg-white/[0.04] rounded-2xl border border-white/10 text-xs text-zinc-400 space-y-2">
+                <div className="text-center py-10 backdrop-blur-xl bg-white/[0.04] rounded-2xl border border-white/10 text-xs text-zinc-400 space-y-1.5">
                   <p className="text-2xl">🎶</p>
                   <p>No playlists yet.</p>
                   <p className="text-[11px] text-zinc-500">
-                    Tap <strong className="text-zinc-300">🔍 Search</strong> or{' '}
-                    <strong className="text-emerald-400">💚 Import</strong> above to start!
+                    Paste a Spotify playlist link above and tap <strong>💚 Import</strong>!
                   </p>
                 </div>
               ) : (
@@ -1042,199 +1148,79 @@ export default function MusicRoomPage() {
                 })
               )}
             </div>
-
-            {/* RIGHT: Live Rolling Chat */}
-            <div
-              className={`md:col-span-5 ${
-                mobileSection === 'chat' ? 'block' : 'hidden md:block'
-              }`}
-            >
-              <div className="backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl p-3 shadow-lg space-y-2.5">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                  <div>
-                    <p className="text-xs font-bold text-white">💬 Live Chat</p>
-                    <p className="text-[10px] text-zinc-400">Rolling 400 messages</p>
-                  </div>
-                  {messages.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleClearChat}
-                      className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold"
-                    >
-                      Clear 🧹
-                    </button>
-                  )}
+          ) : (
+            /* TAB 2 CONTENT: Clean Live Chat right under the top player (no search/import bar) */
+            <div className="backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl p-3 shadow-lg space-y-2.5">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <div>
+                  <p className="text-xs font-bold text-white">💬 Room Chat</p>
+                  <p className="text-[10px] text-zinc-400">Rolling 400 messages</p>
                 </div>
-
-                <div className="h-80 md:h-[26rem] overflow-y-auto space-y-2 pr-1">
-                  {messages.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 text-xs space-y-1">
-                      <span className="text-2xl">💬</span>
-                      <p>No messages yet. Say hi while listening!</p>
-                    </div>
-                  ) : (
-                    messages.map((m) => {
-                      const isMine = currentUserId !== null && m.senderId === currentUserId;
-                      return (
-                        <div
-                          key={m.id}
-                          className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                        >
-                          <div
-                            className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs shadow-sm ${
-                              isMine
-                                ? 'bg-pink-500 text-white rounded-br-sm'
-                                : 'bg-white/10 border border-white/10 text-zinc-100 rounded-bl-sm'
-                            }`}
-                          >
-                            {!isMine && (
-                              <p className="text-[10px] font-bold text-pink-300 mb-0.5">
-                                {m.senderName}
-                              </p>
-                            )}
-                            <p className="leading-relaxed break-words">{m.message}</p>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                  <div ref={chatBottomRef} />
-                </div>
-
-                <form onSubmit={handleSendChat} className="flex gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    maxLength={300}
-                    placeholder="Type a message..."
-                    className="flex-1 px-3 py-2 text-xs sm:text-sm bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
-                  />
+                {messages.length > 0 && (
                   <button
-                    type="submit"
-                    disabled={!chatInput.trim() || sendingChat}
-                    className="px-4 py-2 bg-pink-500 hover:bg-pink-400 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
+                    type="button"
+                    onClick={handleClearChat}
+                    className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold"
                   >
-                    {sendingChat ? '...' : 'Send'}
+                    Clear 🧹
                   </button>
-                </form>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* BOTTOM DOCKED DARK APPLE CRYSTAL PLAYER */}
-        <div className="fixed bottom-16 left-0 right-0 z-40 px-3 pb-2 pointer-events-none">
-          <div className="max-w-3xl mx-auto pointer-events-auto relative overflow-hidden rounded-3xl backdrop-blur-2xl bg-[#161622]/80 border border-white/15 shadow-[0_12px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/10 p-3 space-y-2">
-            {/* Subtle Apple Crystal top specular edge */}
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/35 to-transparent" />
-
-            {(needsTapToPlay || (!audioUnlocked && roomState?.isPlaying)) && (
-              <button
-                type="button"
-                onClick={handleForceResync}
-                className="w-full py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-bold shadow-sm"
-              >
-                🔊 Tap to enable &amp; sync audio
-              </button>
-            )}
-
-            <div className="flex items-center gap-3">
-              {/* Live visible YouTube mini-screen inside crystal player */}
-              <div
-                className={`relative rounded-xl overflow-hidden bg-black shrink-0 border border-white/15 shadow-md transition-all ${
-                  expandedVideo ? 'w-32 h-24' : 'w-14 h-11'
-                }`}
-              >
-                <div id="yt-sync-player" className="w-full h-full" />
+                )}
               </div>
 
-              {/* Track Info */}
-              <div className="flex-1 min-w-0">
-                <p className="text-xs sm:text-sm font-bold text-white truncate">
-                  {roomState?.trackTitle || 'Pick a song or tap Search'}
-                </p>
-                <p className="text-[11px] text-zinc-400 truncate">
-                  {roomState?.trackArtist || 'Nothing playing'}
-                </p>
-                <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-0.5">
-                  {roomState?.updatedByName && <span>By {roomState.updatedByName}</span>}
-                  {driftSec !== null && roomState?.youtubeVideoId && (
-                    <span className={driftSec <= 1.5 ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                      • {driftSec <= 1.5 ? '● Synced' : `${driftSec}s drift`}
-                    </span>
-                  )}
-                </div>
+              <div className="h-[22rem] overflow-y-auto space-y-2 pr-1">
+                {messages.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center text-zinc-500 text-xs space-y-1">
+                    <span className="text-2xl">💬</span>
+                    <p>No messages yet. Say hi while listening!</p>
+                  </div>
+                ) : (
+                  messages.map((m) => {
+                    const isMine = currentUserId !== null && m.senderId === currentUserId;
+                    return (
+                      <div
+                        key={m.id}
+                        className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                      >
+                        <div
+                          className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs shadow-sm ${
+                            isMine
+                              ? 'bg-pink-500 text-white rounded-br-sm'
+                              : 'bg-white/10 border border-white/10 text-zinc-100 rounded-bl-sm'
+                          }`}
+                        >
+                          {!isMine && (
+                            <p className="text-[10px] font-bold text-pink-300 mb-0.5">
+                              {m.senderName}
+                            </p>
+                          )}
+                          <p className="leading-relaxed break-words">{m.message}</p>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={chatBottomRef} />
               </div>
 
-              {/* Transport */}
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleSkip('prev')}
-                  className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
-                  aria-label="Previous track"
-                >
-                  ⏮
-                </button>
-                <button
-                  type="button"
-                  onClick={handleTogglePlayPause}
-                  disabled={!roomState?.youtubeVideoId}
-                  className="w-10 h-10 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center shadow-md active:scale-90 transition-all disabled:opacity-35 text-sm font-bold"
-                  aria-label={roomState?.isPlaying ? 'Pause' : 'Play'}
-                >
-                  {roomState?.isPlaying ? '⏸' : '▶'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSkip('next')}
-                  className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
-                  aria-label="Next track"
-                >
-                  ⏭
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExpandedVideo((v) => !v)}
-                  className="w-7 h-7 rounded-full bg-white/10 border border-white/10 flex items-center justify-center text-[10px] text-zinc-300"
-                  title="Resize player preview"
-                >
-                  {expandedVideo ? '▾' : '▴'}
-                </button>
-              </div>
-            </div>
-
-            {roomState?.youtubeVideoId && (
-              <div className="flex items-center gap-2 px-0.5">
-                <span className="text-[10px] text-zinc-400 font-mono w-8">
-                  {formatMusicDuration(displayPos)}
-                </span>
+              <form onSubmit={handleSendChat} className="flex gap-2 pt-1">
                 <input
-                  type="range"
-                  min={0}
-                  max={Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))}
-                  value={Math.min(
-                    Math.floor(displayPos),
-                    Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))
-                  )}
-                  onChange={(e) => handleSeek(Number(e.target.value))}
-                  className="flex-1 accent-pink-400 h-1 cursor-pointer"
-                  aria-label="Seek track position"
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  maxLength={300}
+                  placeholder="Type a message..."
+                  className="flex-1 px-3 py-2 text-xs sm:text-sm bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
                 />
-                <span className="text-[10px] text-zinc-400 font-mono w-8 text-right">
-                  {formatMusicDuration(displayDuration || roomState.durationSec)}
-                </span>
                 <button
-                  type="button"
-                  onClick={handleForceResync}
-                  className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-zinc-200 border border-white/10"
+                  type="submit"
+                  disabled={!chatInput.trim() || sendingChat}
+                  className="px-4 py-2 bg-pink-500 hover:bg-pink-400 text-white text-xs font-semibold rounded-xl disabled:opacity-50 active:scale-95 transition-all"
                 >
-                  🔄
+                  {sendingChat ? '...' : 'Send'}
                 </button>
-              </div>
-            )}
-          </div>
+              </form>
+            </div>
+          )}
         </div>
       </div>
     </PageTransition>
