@@ -177,9 +177,25 @@ export async function ensureMusicRoomTables(): Promise<void> {
       "positionSec" DOUBLE PRECISION NOT NULL DEFAULT 0,
       "playbackUpdatedAt" BIGINT NOT NULL DEFAULT 0,
       "updatedByName" TEXT NOT NULL DEFAULT '',
+      "presenceJson" TEXT NOT NULL DEFAULT '{}',
+      "lastInviteById" INTEGER,
+      "lastInviteByName" TEXT NOT NULL DEFAULT '',
+      "lastInviteAt" BIGINT NOT NULL DEFAULT 0,
       "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  await prisma.$executeRawUnsafe(
+    `ALTER TABLE "MusicRoomState" ADD COLUMN IF NOT EXISTS "presenceJson" TEXT NOT NULL DEFAULT '{}'`
+  );
+  await prisma.$executeRawUnsafe(
+    `ALTER TABLE "MusicRoomState" ADD COLUMN IF NOT EXISTS "lastInviteById" INTEGER`
+  );
+  await prisma.$executeRawUnsafe(
+    `ALTER TABLE "MusicRoomState" ADD COLUMN IF NOT EXISTS "lastInviteByName" TEXT NOT NULL DEFAULT ''`
+  );
+  await prisma.$executeRawUnsafe(
+    `ALTER TABLE "MusicRoomState" ADD COLUMN IF NOT EXISTS "lastInviteAt" BIGINT NOT NULL DEFAULT 0`
+  );
   await prisma.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "MusicChatMessage" (
       "id" SERIAL PRIMARY KEY,

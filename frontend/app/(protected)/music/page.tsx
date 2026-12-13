@@ -17,6 +17,7 @@ import {
   sendMusicChatMessage,
   clearMusicChat,
   invitePartnerToMusicRoom,
+  pingMusicRoomPresence,
   type MusicPlaylistDTO,
   type MusicRoomStateDTO,
   type MusicChatDTO,
@@ -83,6 +84,14 @@ export default function MusicRoomPage() {
   const [messages, setMessages] = useState<MusicChatDTO[]>([]);
   const [pusherActive, setPusherActive] = useState(false);
   const [ytConfigured, setYtConfigured] = useState(false);
+  const [partnerConnected, setPartnerConnected] = useState(false);
+  const [incomingInvite, setIncomingInvite] = useState<{
+    byName: string;
+    sentAtMs: number;
+    trackTitle?: string;
+  } | null>(null);
+  const lastHandledInviteAtRef = useRef<number>(0);
+  const currentUserIdRef = useRef<number | null>(null);
 
   // Two clean tabs only: Playlists | Chat (Player moves to bottom on Playlists, top on Chat)
   const [activeTab, setActiveTab] = useState<'playlists' | 'chat'>('playlists');
@@ -230,12 +239,30 @@ export default function MusicRoomPage() {
     let mounted = true;
     let pusherClient: { disconnect: () => void } | null = null;
     let pollInterval: ReturnType<typeof setInterval> | null = null;
+    let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+
+    const maybeTriggerInvitePopup = (
+      inv: { byId: number; byName: string; sentAtMs: number; trackTitle?: string } | null | undefined,
+      myUid: number | null
+    ) => {
+      if (!inv || !myUid || inv.byId === myUid) return;
+      if (Date.now() - inv.sentAtMs > 90_000) return;
+      if (inv.sentAtMs <= lastHandledInviteAtRef.current) return;
+      lastHandledInviteAtRef.current = inv.sentAtMs;
+      setIncomingInvite({
+        byName: inv.byName,
+        sentAtMs: inv.sentAtMs,
+        trackTitle: inv.trackTitle,
+      });
+    };
 
     async function init() {
       const snap = await getMusicRoomSnapshot();
       if (!mounted) return;
       if (snap.success) {
-        setCurrentUserId(snap.currentUserId ?? null);
+        const myUid = snap.currentUserId ?? null;
+        currentUserIdRef.current = myUid;
+        setCurrentUserId(myUid);
         setYtConfigured(Boolean(snap.youtubeSearchConfigured));
         if (snap.playlists) {
           setPlaylists(snap.playlists);
@@ -250,6 +277,13 @@ export default function MusicRoomPage() {
         if (snap.roomState) {
           roomStateRef.current = snap.roomState;
           setRoomState(snap.roomState);
+          setPartnerConnected(Boolean(snap.roomState.partnerConnected));
+          if (snap.roomState.lastInvite) {
+            maybeTriggerInvitePopup(
+              { ...snap.roomState.lastInvite, trackTitle: snap.roomState.trackTitle },
+              myUid
+            );
+          }
         }
         setLoading(false);
 
@@ -266,6 +300,26 @@ export default function MusicRoomPage() {
               const payload = (typeof raw === 'string' ? JSON.parse(raw) : raw) as MusicRoomStateDTO;
               if (payload.clientId === clientIdRef.current) return;
               applyRemoteRoomState(payload);
+            });
+
+            channel.bind('room-presence', (raw: unknown) => {
+              const p = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+                userId?: number;
+                active?: boolean;
+              };
+              if (p.userId && p.userId !== currentUserIdRef.current) {
+                setPartnerConnected(Boolean(p.active));
+              }
+            });
+
+            channel.bind('room-invite', (raw: unknown) => {
+              const inv = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+                byId: number;
+                byName: string;
+                sentAtMs: number;
+                trackTitle?: string;
+              };
+              maybeTriggerInvitePopup(inv, currentUserIdRef.current);
             });
 
             channel.bind('chat-message', (raw: unknown) => {
@@ -289,6 +343,14 @@ export default function MusicRoomPage() {
 
             setPusherActive(true);
           };
+
+          heartbeatInterval = setInterval(async () => {
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+            const res = await pingMusicRoomPresence(true);
+            if (mounted && res.success && res.partnerConnected !== undefined) {
+              setPartnerConnected(res.partnerConnected);
+            }
+          }, 10_000);
 
           if (window.Pusher) {
             loadPusher();
@@ -316,8 +378,17 @@ export default function MusicRoomPage() {
             }
 
             if (delta.roomState) {
-              const cur = roomStateRef.current;
               const inc = delta.roomState;
+              if (inc.partnerConnected !== undefined) {
+                setPartnerConnected(inc.partnerConnected);
+              }
+              if (inc.lastInvite) {
+                maybeTriggerInvitePopup(
+                  { ...inc.lastInvite, trackTitle: inc.trackTitle },
+                  currentUserIdRef.current
+                );
+              }
+              const cur = roomStateRef.current;
               const changed =
                 !cur ||
                 cur.youtubeVideoId !== inc.youtubeVideoId ||
@@ -341,6 +412,8 @@ export default function MusicRoomPage() {
       mounted = false;
       if (pusherClient) pusherClient.disconnect();
       if (pollInterval) clearInterval(pollInterval);
+      if (heartbeatInterval) clearInterval(heartbeatInterval);
+      pingMusicRoomPresence(false).catch(() => {});
     };
   }, [applyRemoteRoomState, refreshPlaylists, showStatus]);
 
@@ -700,8 +773,8 @@ export default function MusicRoomPage() {
       if (res.success) {
         showStatus(
           res.sentCount && res.sentCount > 0
-            ? 'Invite sent to partner lock screen! 🫶'
-            : 'Room ready (partner push notifications are off).'
+            ? 'Sent in-room & lock-screen invite! 🫶'
+            : 'In-room invite sent! 🫶'
         );
       } else {
         showStatus(res.error || 'Could not send invite.');
@@ -745,16 +818,25 @@ export default function MusicRoomPage() {
             <button
               type="button"
               onClick={handleTitleSync}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-full hover:bg-white/10 active:scale-95 transition-all"
+              className="flex items-center gap-2 px-3 py-1 rounded-full hover:bg-white/10 active:scale-95 transition-all"
               title="Tap to sync playback together"
             >
               <span
-                className={`w-2 h-2 rounded-full ${
-                  pusherActive ? 'bg-emerald-400 animate-pulse' : 'bg-pink-400'
+                className={`w-2.5 h-2.5 rounded-full transition-all ${
+                  partnerConnected
+                    ? 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse'
+                    : 'bg-zinc-500'
                 }`}
               />
               <span className="text-sm font-bold tracking-tight text-white">
                 Two Beats 💕
+              </span>
+              <span
+                className={`text-[10px] font-semibold ${
+                  partnerConnected ? 'text-emerald-300' : 'text-zinc-400'
+                }`}
+              >
+                {partnerConnected ? 'Connected' : 'Solo'}
               </span>
             </button>
 
@@ -769,6 +851,41 @@ export default function MusicRoomPage() {
               {inviting ? '…' : '🫶+'}
             </button>
           </div>
+
+          {/* In-Room Live Invite Popup (shown immediately if partner taps 🫶+ while she's in Two Beats) */}
+          {incomingInvite && (
+            <div className="backdrop-blur-2xl bg-gradient-to-r from-pink-500/25 via-rose-500/20 to-fuchsia-500/25 border border-pink-300/40 rounded-2xl p-3 shadow-xl flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <span>🫶</span>
+                  <span>{incomingInvite.byName} invited you to listen together!</span>
+                </p>
+                <p className="text-[11px] text-pink-200 truncate mt-0.5">
+                  {incomingInvite.trackTitle ? `Playing "${incomingInvite.trackTitle}"` : 'Tap Sync to join right now'}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncomingInvite(null);
+                    handleTitleSync();
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white text-black text-xs font-bold shadow-sm active:scale-95 transition-all"
+                >
+                  🔊 Sync Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncomingInvite(null)}
+                  className="px-2 py-1.5 rounded-xl bg-white/10 text-zinc-300 text-xs"
+                  aria-label="Dismiss invite"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
 
           {feedback && (
             <div className="p-2 rounded-xl backdrop-blur-xl bg-white/10 border border-pink-400/30 text-xs text-pink-200 text-center font-medium">

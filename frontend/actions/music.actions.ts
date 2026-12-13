@@ -45,6 +45,12 @@ export interface MusicRoomStateDTO {
   positionSec: number;
   playbackUpdatedAtMs: number;
   updatedByName: string;
+  partnerConnected?: boolean;
+  lastInvite?: {
+    byId: number;
+    byName: string;
+    sentAtMs: number;
+  } | null;
   clientId?: string;
 }
 
@@ -55,6 +61,29 @@ export interface MusicChatDTO {
   message: string;
   createdAt: string;
   clientId?: string;
+}
+
+const PRESENCE_TTL_MS = 16_000;
+
+function parsePresenceMap(raw: string | null | undefined): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v)) clean[k] = v;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function isPartnerPresent(presenceJson: string | null | undefined, viewerUserId: number, nowMs = Date.now()): boolean {
+  const map = parsePresenceMap(presenceJson);
+  return Object.entries(map).some(
+    ([uid, ts]) => Number(uid) !== viewerUserId && nowMs - ts < PRESENCE_TTL_MS
+  );
 }
 
 function serializeRoomState(
@@ -70,9 +99,15 @@ function serializeRoomState(
     positionSec: number;
     playbackUpdatedAt: bigint;
     updatedByName: string;
+    presenceJson?: string;
+    lastInviteById?: number | null;
+    lastInviteByName?: string;
+    lastInviteAt?: bigint;
   },
+  viewerUserId?: number,
   clientId?: string
 ): MusicRoomStateDTO {
+  const sentAtMs = Number(row.lastInviteAt || BigInt(0));
   return {
     activePlaylistId: row.activePlaylistId,
     activeTrackId: row.activeTrackId,
@@ -85,8 +120,35 @@ function serializeRoomState(
     positionSec: row.positionSec,
     playbackUpdatedAtMs: Number(row.playbackUpdatedAt || BigInt(0)),
     updatedByName: row.updatedByName,
+    ...(viewerUserId !== undefined
+      ? { partnerConnected: isPartnerPresent(row.presenceJson, viewerUserId) }
+      : {}),
+    lastInvite:
+      row.lastInviteById && sentAtMs > 0
+        ? {
+            byId: row.lastInviteById,
+            byName: row.lastInviteByName || 'Partner',
+            sentAtMs,
+          }
+        : null,
     ...(clientId ? { clientId } : {}),
   };
+}
+
+async function touchUserPresence(userId: number, active: boolean) {
+  const row = await getOrInitRoomRow();
+  const map = parsePresenceMap(row.presenceJson);
+  const now = Date.now();
+  if (active) {
+    map[String(userId)] = now;
+  } else {
+    delete map[String(userId)];
+  }
+  const updated = await prisma.musicRoomState.update({
+    where: { id: 1 },
+    data: { presenceJson: JSON.stringify(map) },
+  });
+  return updated;
 }
 
 async function getOrInitRoomRow() {
@@ -203,7 +265,9 @@ export async function getMusicRoomSnapshot(): Promise<{
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
-    const roomRow = await getOrInitRoomRow();
+    const roomRow = await touchUserPresence(user.id, true);
+    await broadcastMusicEvent('room-presence', { userId: user.id, active: true, ts: Date.now() });
+
     const [playlistRows, chatRows] = await Promise.all([
       prisma.musicPlaylist.findMany({
         orderBy: { updatedAt: 'desc' },
@@ -223,7 +287,7 @@ export async function getMusicRoomSnapshot(): Promise<{
       success: true,
       currentUserId: user.id,
       currentUserName: user.displayName,
-      roomState: serializeRoomState(roomRow),
+      roomState: serializeRoomState(roomRow, user.id),
       playlists: playlistRows.map((pl) => ({
         id: pl.id,
         name: pl.name,
@@ -266,7 +330,7 @@ export async function pollMusicRoomDelta(sinceChatId: number): Promise<{
     if (!user) return { success: false };
 
     const [roomRow, newChatRows] = await Promise.all([
-      getOrInitRoomRow(),
+      touchUserPresence(user.id, true),
       prisma.musicChatMessage.findMany({
         where: { id: { gt: sinceChatId } },
         orderBy: { id: 'asc' },
@@ -276,7 +340,7 @@ export async function pollMusicRoomDelta(sinceChatId: number): Promise<{
 
     return {
       success: true,
-      roomState: serializeRoomState(roomRow),
+      roomState: serializeRoomState(roomRow, user.id),
       newMessages: newChatRows.map((m) => ({
         id: m.id,
         senderId: m.senderId,
@@ -542,7 +606,7 @@ export async function addYouTubeTrackToRoom(input: {
           updatedByName: user.displayName,
         },
       });
-      roomState = serializeRoomState(updatedRoom, input.clientId);
+      roomState = serializeRoomState(updatedRoom, user.id, input.clientId);
       await broadcastMusicEvent('playback-sync', roomState as unknown as Record<string, unknown>);
     }
 
@@ -751,7 +815,7 @@ export async function playYouTubeVideoInRoom(input: {
       },
     });
 
-    const dto = serializeRoomState(updatedRoom, input.clientId);
+    const dto = serializeRoomState(updatedRoom, user.id, input.clientId);
     await broadcastMusicEvent('playback-sync', dto as unknown as Record<string, unknown>);
     return { success: true, roomState: dto };
   } catch (error) {
@@ -838,7 +902,7 @@ export async function searchYouTubeAndPlay(
       },
     });
 
-    const dto = serializeRoomState(updatedRoom, clientId);
+    const dto = serializeRoomState(updatedRoom, user.id, clientId);
     await broadcastMusicEvent('playback-sync', dto as unknown as Record<string, unknown>);
     return { success: true, roomState: dto };
   } catch (error) {
@@ -916,7 +980,7 @@ export async function playTrackInRoom(
       },
     });
 
-    const dto = serializeRoomState(updatedRoom, clientId);
+    const dto = serializeRoomState(updatedRoom, user.id, clientId);
     await broadcastMusicEvent('playback-sync', dto as unknown as Record<string, unknown>);
     return { success: true, roomState: dto, youtubeVideoId: videoId };
   } catch (error) {
@@ -982,7 +1046,7 @@ export async function syncRoomPlayback(input: {
       },
     });
 
-    const dto = serializeRoomState(updated, input.clientId);
+    const dto = serializeRoomState(updated, user.id, input.clientId);
     await broadcastMusicEvent('playback-sync', dto as unknown as Record<string, unknown>);
     return { success: true, roomState: dto };
   } catch (error) {
@@ -1060,6 +1124,25 @@ export async function clearMusicChat(): Promise<{ success: boolean; error?: stri
   }
 }
 
+export async function pingMusicRoomPresence(active = true): Promise<{
+  success: boolean;
+  partnerConnected?: boolean;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false };
+
+    const row = await touchUserPresence(user.id, active);
+    await broadcastMusicEvent('room-presence', { userId: user.id, active, ts: Date.now() });
+    return {
+      success: true,
+      partnerConnected: isPartnerPresent(row.presenceJson, user.id),
+    };
+  } catch {
+    return { success: false };
+  }
+}
+
 export async function invitePartnerToMusicRoom(): Promise<{
   success: boolean;
   sentCount?: number;
@@ -1069,7 +1152,24 @@ export async function invitePartnerToMusicRoom(): Promise<{
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
 
+    const nowMs = Date.now();
     const room = await getOrInitRoomRow();
+    await prisma.musicRoomState.update({
+      where: { id: 1 },
+      data: {
+        lastInviteById: user.id,
+        lastInviteByName: user.displayName,
+        lastInviteAt: BigInt(nowMs),
+      },
+    });
+
+    await broadcastMusicEvent('room-invite', {
+      byId: user.id,
+      byName: user.displayName,
+      sentAtMs: nowMs,
+      trackTitle: room.trackTitle || '',
+    });
+
     const songNote = room.trackTitle ? `Playing "${room.trackTitle}"` : 'Come listen together & chat!';
 
     const r = await sendWebPush({
@@ -1077,7 +1177,7 @@ export async function invitePartnerToMusicRoom(): Promise<{
       respectPaused: false,
       timeoutMs: 3000,
       payload: {
-        title: `🎧 ${user.displayName} invited you to Music Room`,
+        title: `🎧 ${user.displayName} invited you to Two Beats`,
         body: songNote,
         url: '/music',
         tag: 'music-room-invite',

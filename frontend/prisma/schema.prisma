@@ -242,6 +242,10 @@ model MusicRoomState {
   positionSec       Float    @default(0)
   playbackUpdatedAt BigInt   @default(0)
   updatedByName     String   @default("")
+  presenceJson      String   @default("{}")
+  lastInviteById    Int?
+  lastInviteByName  String   @default("")
+  lastInviteAt      BigInt   @default(0)
   updatedAt         DateTime @updatedAt
 }
 
