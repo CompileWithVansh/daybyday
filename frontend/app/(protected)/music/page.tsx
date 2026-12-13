@@ -7,6 +7,8 @@ import {
   getMusicRoomSnapshot,
   pollMusicRoomDelta,
   importSpotifyPlaylist,
+  createCustomPlaylist,
+  addTrackToCustomPlaylist,
   deleteMusicPlaylist,
   deleteMusicTrack,
   addYouTubeTrackToRoom,
@@ -117,6 +119,17 @@ export default function MusicRoomPage() {
   const [sendingChat, setSendingChat] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [showNewPlaylistForm, setShowNewPlaylistForm] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [deleteTargetTrack, setDeleteTargetTrack] = useState<{ id: number; title: string } | null>(null);
+  const [addToPlaylistSong, setAddToPlaylistSong] = useState<{
+    title: string;
+    artist: string;
+    coverUrl?: string | null;
+    youtubeVideoId?: string | null;
+    durationSec?: number | null;
+  } | null>(null);
 
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const loadedVideoIdRef = useRef<string | null>(null);
@@ -823,6 +836,64 @@ export default function MusicRoomPage() {
     }
   };
 
+  const handleCreateCustomPlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newPlaylistName.trim();
+    if (!clean || creatingPlaylist) return;
+    setCreatingPlaylist(true);
+    try {
+      const res = await createCustomPlaylist(clean);
+      if (res.success && res.playlist) {
+        setNewPlaylistName('');
+        setShowNewPlaylistForm(false);
+        await refreshPlaylists();
+        setExpandedPlaylistId(res.playlist.id);
+        showStatus(`Created "${res.playlist.name}" ✨`);
+      } else if (res.error) {
+        showStatus(res.error);
+      }
+    } finally {
+      setCreatingPlaylist(false);
+    }
+  };
+
+  const handleConfirmDeleteTrack = async () => {
+    if (!deleteTargetTrack) return;
+    const target = deleteTargetTrack;
+    setDeleteTargetTrack(null);
+    const res = await deleteMusicTrack(target.id);
+    if (res.success) {
+      await refreshPlaylists();
+      showStatus(`Removed "${target.title}"`);
+    } else if (res.error) {
+      showStatus(res.error);
+    }
+  };
+
+  const handleSaveSongToPlaylist = async (playlistId: number, playlistName: string) => {
+    if (!addToPlaylistSong) return;
+    const song = addToPlaylistSong;
+    setAddToPlaylistSong(null);
+    const res = await addTrackToCustomPlaylist({
+      playlistId,
+      title: song.title,
+      artist: song.artist,
+      coverUrl: song.coverUrl,
+      youtubeVideoId: song.youtubeVideoId,
+      durationSec: song.durationSec,
+    });
+    if (res.success) {
+      await refreshPlaylists();
+      showStatus(
+        res.alreadyExists
+          ? `"${song.title}" is already in "${playlistName}"`
+          : `Saved "${song.title}" to "${playlistName}" ✨`
+      );
+    } else if (res.error) {
+      showStatus(res.error);
+    }
+  };
+
   const handleInvite = async () => {
     setInviting(true);
     try {
@@ -1159,13 +1230,15 @@ export default function MusicRoomPage() {
                       </button>
                     </div>
                     {searchResults.map((item) => (
-                      <button
+                      <div
                         key={item.videoId}
-                        type="button"
-                        onClick={() => handlePickSearchResult(item)}
-                        className="w-full flex items-center justify-between gap-2.5 p-2 hover:bg-white/[0.05] text-left"
+                        className="flex items-center justify-between gap-2 p-2 hover:bg-white/[0.05]"
                       >
-                        <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => handlePickSearchResult(item)}
+                          className="flex items-center gap-2.5 flex-1 text-left min-w-0"
+                        >
                           <img
                             src={item.coverUrl}
                             alt={item.title}
@@ -1175,11 +1248,23 @@ export default function MusicRoomPage() {
                             <p className="text-xs font-semibold text-white truncate">{item.title}</p>
                             <p className="text-[10px] text-zinc-400 truncate">{item.artist}</p>
                           </div>
-                        </div>
-                        <span className="px-2 py-1 rounded-lg bg-pink-500/20 text-[10px] font-semibold text-pink-200 shrink-0">
-                          ▶ Play
-                        </span>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAddToPlaylistSong({
+                              title: item.title,
+                              artist: item.artist,
+                              coverUrl: item.coverUrl,
+                              youtubeVideoId: item.videoId,
+                            })
+                          }
+                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-pink-500 text-[10px] font-semibold text-zinc-200 hover:text-white shrink-0"
+                          title="Add to custom playlist"
+                        >
+                          + Playlist
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -1217,6 +1302,43 @@ export default function MusicRoomPage() {
                       Play
                     </button>
                   </div>
+                </form>
+              )}
+
+              {/* New Custom Playlist Header + Form */}
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-semibold text-zinc-400">
+                  Saved Playlists
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewPlaylistForm((v) => !v)}
+                  className="text-[11px] font-semibold text-pink-300 hover:text-white px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10"
+                >
+                  {showNewPlaylistForm ? 'Cancel' : '+ New Playlist'}
+                </button>
+              </div>
+
+              {showNewPlaylistForm && (
+                <form
+                  onSubmit={handleCreateCustomPlaylist}
+                  className="backdrop-blur-xl bg-white/[0.07] border border-white/15 rounded-2xl p-2.5 flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    placeholder="Playlist name (e.g. Night Vibes)..."
+                    className="flex-1 px-3 py-1.5 text-xs bg-black/40 border border-white/10 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
+                    autoFocus
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newPlaylistName.trim() || creatingPlaylist}
+                    className="px-3.5 py-1.5 bg-pink-500 hover:bg-pink-400 text-white text-xs font-semibold rounded-xl disabled:opacity-45"
+                  >
+                    {creatingPlaylist ? '…' : 'Create'}
+                  </button>
                 </form>
               )}
 
@@ -1318,16 +1440,34 @@ export default function MusicRoomPage() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    await deleteMusicTrack(track.id);
-                                    await refreshPlaylists();
-                                  }}
-                                  className="p-1.5 text-[11px] text-zinc-500 hover:text-rose-400 shrink-0"
-                                  aria-label={`Remove ${track.title}`}
-                                  title="Delete song"
+                                  onClick={() =>
+                                    setAddToPlaylistSong({
+                                      title: track.title,
+                                      artist: track.artist,
+                                      coverUrl: track.coverUrl,
+                                      youtubeVideoId: track.youtubeVideoId,
+                                      durationSec: track.durationSec,
+                                    })
+                                  }
+                                  className="p-1.5 text-xs text-zinc-400 hover:text-pink-300 shrink-0"
+                                  aria-label={`Add ${track.title} to custom playlist`}
+                                  title="Add to custom playlist"
                                 >
-                                  ✕
+                                  +
                                 </button>
+                                {pl.sourceType !== 'spotify' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDeleteTargetTrack({ id: track.id, title: track.title })
+                                    }
+                                    className="p-1.5 text-[11px] text-zinc-500 hover:text-rose-400 shrink-0"
+                                    aria-label={`Remove ${track.title}`}
+                                    title="Delete song"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
@@ -1412,6 +1552,121 @@ export default function MusicRoomPage() {
             </div>
           )}
         </div>
+
+        {/* Delete Song Confirmation Modal (Yes / No protection) */}
+        {deleteTargetTrack && (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setDeleteTargetTrack(null)}
+          >
+            <div
+              className="w-full max-w-xs backdrop-blur-2xl bg-[#181826]/95 border border-white/15 rounded-3xl p-4 shadow-2xl space-y-3 text-center"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <p className="text-sm font-bold text-white">Delete this song?</p>
+              <p className="text-xs text-zinc-400 truncate px-2">
+                &ldquo;{deleteTargetTrack.title}&rdquo;
+              </p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetTrack(null)}
+                  className="flex-1 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-zinc-200"
+                >
+                  No, Keep
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteTrack}
+                  className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white"
+                >
+                  Yes, Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Add Song to Custom Playlist Modal */}
+        {addToPlaylistSong && (
+          <div
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setAddToPlaylistSong(null)}
+          >
+            <div
+              className="w-full max-w-xs backdrop-blur-2xl bg-[#181826]/95 border border-white/15 rounded-3xl p-4 shadow-2xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-white truncate">
+                  Add &ldquo;{addToPlaylistSong.title}&rdquo;
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAddToPlaylistSong(null)}
+                  className="text-zinc-400 hover:text-white text-xs shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {playlists.filter((p) => p.sourceType === 'custom').length === 0 ? (
+                  <p className="text-[11px] text-zinc-400 py-2 text-center">
+                    No custom playlists yet. Create one below!
+                  </p>
+                ) : (
+                  playlists
+                    .filter((p) => p.sourceType === 'custom')
+                    .map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => handleSaveSongToPlaylist(pl.id, pl.name)}
+                        className="w-full px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-pink-500/20 border border-white/10 text-left flex items-center justify-between text-xs text-white"
+                      >
+                        <span className="truncate font-semibold">{pl.name}</span>
+                        <span className="text-[10px] text-zinc-400 shrink-0">
+                          {pl.tracks.length} tracks
+                        </span>
+                      </button>
+                    ))
+                )}
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = newPlaylistName.trim();
+                  if (!clean || creatingPlaylist) return;
+                  setCreatingPlaylist(true);
+                  const res = await createCustomPlaylist(clean);
+                  setCreatingPlaylist(false);
+                  if (res.success && res.playlist) {
+                    setNewPlaylistName('');
+                    await handleSaveSongToPlaylist(res.playlist.id, res.playlist.name);
+                  }
+                }}
+                className="flex gap-1.5 pt-1 border-t border-white/10"
+              >
+                <input
+                  type="text"
+                  value={newPlaylistName}
+                  onChange={(e) => setNewPlaylistName(e.target.value)}
+                  placeholder="Or create new playlist..."
+                  className="flex-1 px-2.5 py-1.5 text-xs bg-black/40 border border-white/15 rounded-xl text-white placeholder:text-zinc-500 outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!newPlaylistName.trim() || creatingPlaylist}
+                  className="px-3 py-1.5 bg-pink-500 text-white text-xs font-semibold rounded-xl disabled:opacity-45 shrink-0"
+                >
+                  + Create
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     </PageTransition>
   );

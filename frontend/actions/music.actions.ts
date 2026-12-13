@@ -599,6 +599,111 @@ export async function importSpotifyPlaylist(playlistInput: string): Promise<{
   }
 }
 
+export async function createCustomPlaylist(name: string): Promise<{
+  success: boolean;
+  playlist?: MusicPlaylistDTO;
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    const clean = (name || '').trim().slice(0, 80);
+    if (!clean) return { success: false, error: 'Enter a playlist name.' };
+
+    await ensureMusicRoomTables();
+    const created = await prisma.musicPlaylist.create({
+      data: {
+        name: clean,
+        sourceType: 'custom',
+        createdById: user.id,
+      },
+    });
+
+    await broadcastMusicEvent('playlist-updated', { playlistId: created.id });
+    return {
+      success: true,
+      playlist: {
+        id: created.id,
+        name: created.name,
+        sourceType: created.sourceType,
+        coverUrl: created.coverUrl,
+        tracks: [],
+      },
+    };
+  } catch {
+    return { success: false, error: 'Could not create playlist.' };
+  }
+}
+
+export async function addTrackToCustomPlaylist(input: {
+  playlistId: number;
+  title: string;
+  artist: string;
+  coverUrl?: string | null;
+  youtubeVideoId?: string | null;
+  durationSec?: number | null;
+}): Promise<{
+  success: boolean;
+  alreadyExists?: boolean;
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureMusicRoomTables();
+    const pl = await prisma.musicPlaylist.findUnique({
+      where: { id: input.playlistId },
+      include: { tracks: { orderBy: { position: 'desc' } } },
+    });
+    if (!pl) return { success: false, error: 'Playlist not found.' };
+    if (pl.sourceType === 'spotify') {
+      return { success: false, error: 'Imported Spotify playlists cannot be modified directly.' };
+    }
+
+    const key = normalizeTrackKey(input.title, input.artist);
+    const exists = pl.tracks.some(
+      (t) =>
+        (input.youtubeVideoId && t.youtubeVideoId === input.youtubeVideoId) ||
+        normalizeTrackKey(t.title, t.artist) === key
+    );
+    if (exists) {
+      return { success: true, alreadyExists: true };
+    }
+
+    const nextPos = (pl.tracks[0]?.position ?? -1) + 1;
+    let vid = input.youtubeVideoId || null;
+    if (!vid) {
+      vid = await findCachedYouTubeMatchInDb(input.title, input.artist);
+    }
+
+    await prisma.musicTrack.create({
+      data: {
+        playlistId: pl.id,
+        position: nextPos,
+        title: input.title.slice(0, 200),
+        artist: input.artist.slice(0, 120),
+        coverUrl: input.coverUrl || null,
+        durationSec: input.durationSec ?? null,
+        youtubeVideoId: vid,
+      },
+    });
+
+    if (!pl.coverUrl && input.coverUrl) {
+      await prisma.musicPlaylist.update({
+        where: { id: pl.id },
+        data: { coverUrl: input.coverUrl },
+      });
+    }
+
+    await broadcastMusicEvent('playlist-updated', { playlistId: pl.id });
+    return { success: true, alreadyExists: false };
+  } catch {
+    return { success: false, error: 'Could not add song to playlist.' };
+  }
+}
+
 export async function deleteMusicPlaylist(playlistId: number): Promise<{
   success: boolean;
   error?: string;
@@ -625,6 +730,15 @@ export async function deleteMusicTrack(trackId: number): Promise<{
     if (!user) return { success: false, error: 'Not authenticated' };
 
     await ensureMusicRoomTables();
+    const track = await prisma.musicTrack.findUnique({
+      where: { id: trackId },
+      include: { playlist: { select: { sourceType: true } } },
+    });
+    if (!track) return { success: false, error: 'Song not found.' };
+    if (track.playlist.sourceType === 'spotify') {
+      return { success: false, error: 'Songs inside imported Spotify playlists are protected.' };
+    }
+
     await prisma.musicTrack.delete({ where: { id: trackId } });
     await prisma.musicRoomState.updateMany({
       where: { id: 1, activeTrackId: trackId },
