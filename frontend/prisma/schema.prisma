@@ -203,3 +203,53 @@ model DiaryReadReceipt {
   seenAt     DateTime   @default(now())
 }
 
+model MusicPlaylist {
+  id                Int          @id @default(autoincrement())
+  name              String
+  sourceType        String       @default("spotify") // "spotify" | "custom"
+  spotifyPlaylistId String?      @unique
+  coverUrl          String?
+  createdById       Int
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  tracks            MusicTrack[]
+}
+
+model MusicTrack {
+  id             Int           @id @default(autoincrement())
+  playlist       MusicPlaylist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  playlistId     Int
+  position       Int           @default(0)
+  title          String
+  artist         String        @default("")
+  coverUrl       String?
+  durationSec    Int?
+  spotifyTrackId String?
+  youtubeVideoId String?
+  createdAt      DateTime      @default(now())
+}
+
+model MusicRoomState {
+  id                Int      @id
+  activePlaylistId  Int?
+  activeTrackId     Int?
+  youtubeVideoId    String?
+  trackTitle        String   @default("")
+  trackArtist       String   @default("")
+  coverUrl          String?
+  durationSec       Int      @default(0)
+  isPlaying         Boolean  @default(false)
+  positionSec       Float    @default(0)
+  playbackUpdatedAt BigInt   @default(0)
+  updatedByName     String   @default("")
+  updatedAt         DateTime @updatedAt
+}
+
+model MusicChatMessage {
+  id         Int      @id @default(autoincrement())
+  senderId   Int
+  senderName String
+  message    String
+  createdAt  DateTime @default(now())
+}
+

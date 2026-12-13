@@ -129,3 +129,65 @@ export async function ensureDiaryExtensionTables(): Promise<void> {
   `);
   diaryExtEnsured = true;
 }
+
+let musicTablesEnsured = false;
+
+/**
+ * Ensures isolated Music Room tables exist in Postgres without requiring manual db push.
+ */
+export async function ensureMusicRoomTables(): Promise<void> {
+  if (musicTablesEnsured) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "MusicPlaylist" (
+      "id" SERIAL PRIMARY KEY,
+      "name" TEXT NOT NULL,
+      "sourceType" TEXT NOT NULL DEFAULT 'spotify',
+      "spotifyPlaylistId" TEXT UNIQUE,
+      "coverUrl" TEXT,
+      "createdById" INTEGER NOT NULL,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "MusicTrack" (
+      "id" SERIAL PRIMARY KEY,
+      "playlistId" INTEGER NOT NULL REFERENCES "MusicPlaylist"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+      "position" INTEGER NOT NULL DEFAULT 0,
+      "title" TEXT NOT NULL,
+      "artist" TEXT NOT NULL DEFAULT '',
+      "coverUrl" TEXT,
+      "durationSec" INTEGER,
+      "spotifyTrackId" TEXT,
+      "youtubeVideoId" TEXT,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "MusicRoomState" (
+      "id" INTEGER PRIMARY KEY,
+      "activePlaylistId" INTEGER,
+      "activeTrackId" INTEGER,
+      "youtubeVideoId" TEXT,
+      "trackTitle" TEXT NOT NULL DEFAULT '',
+      "trackArtist" TEXT NOT NULL DEFAULT '',
+      "coverUrl" TEXT,
+      "durationSec" INTEGER NOT NULL DEFAULT 0,
+      "isPlaying" BOOLEAN NOT NULL DEFAULT false,
+      "positionSec" DOUBLE PRECISION NOT NULL DEFAULT 0,
+      "playbackUpdatedAt" BIGINT NOT NULL DEFAULT 0,
+      "updatedByName" TEXT NOT NULL DEFAULT '',
+      "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "MusicChatMessage" (
+      "id" SERIAL PRIMARY KEY,
+      "senderId" INTEGER NOT NULL,
+      "senderName" TEXT NOT NULL,
+      "message" TEXT NOT NULL,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  musicTablesEnsured = true;
+}

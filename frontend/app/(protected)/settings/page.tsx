@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { PinkButton } from '@/components/PinkButton';
 import { PinkCard } from '@/components/PinkCard';
 import { PageTransition } from '@/components/PageTransition';
@@ -155,6 +156,26 @@ export default function SettingsPage() {
 
       {/* Vansh-only Notifications Control */}
       <NotificationControlSection />
+
+      {/* Music Room (Beta - isolated inside Settings for now) */}
+      <PinkCard>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-pink-800 flex items-center gap-2">
+              <span>🎧</span> Music Room
+            </h2>
+            <p className="text-xs text-pink-600 mt-1">
+              Import Spotify playlists, listen together in sync, and chat live.
+            </p>
+          </div>
+          <Link
+            href="/music"
+            className="shrink-0 px-4 py-2 rounded-xl bg-pink-500 hover:bg-pink-600 text-white text-xs font-semibold shadow-sm active:scale-95 transition-all"
+          >
+            Open 🎵
+          </Link>
+        </div>
+      </PinkCard>
 
       {/* Account & Security */}
       <PinkCard>
