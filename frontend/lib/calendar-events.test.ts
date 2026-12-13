@@ -4,6 +4,7 @@ import {
   computeEventOccurrence,
   formatEventTime,
   sanitizeParsedEvent,
+  fallbackParseHinglishEvent,
 } from './calendar-events';
 
 describe('calendar-events helpers', () => {
@@ -57,6 +58,30 @@ describe('calendar-events helpers', () => {
       category: 'Exam',
       emoji: '📝',
       notes: 'Room JM 103',
+      repeatYearly: false,
+    });
+  });
+
+  it('parses Hinglish dates, times, and categories via built-in fallback', () => {
+    expect(
+      fallbackParseHinglishEvent('kal subah 9 baje BIN 409 exam hai', '2026-12-13')
+    ).toEqual({
+      title: 'BIN 409 exam',
+      date: '2026-12-14',
+      time: '09:00',
+      category: 'Exam',
+      emoji: '📝',
+      notes: '',
+      repeatYearly: false,
+    });
+
+    expect(
+      fallbackParseHinglishEvent('25 Dec shaam 7:30 baje movie date', '2026-12-13')
+    ).toMatchObject({
+      date: '2026-12-25',
+      time: '19:30',
+      category: 'Date',
+      emoji: '💕',
       repeatYearly: false,
     });
   });

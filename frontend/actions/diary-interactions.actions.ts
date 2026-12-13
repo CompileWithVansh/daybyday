@@ -116,6 +116,8 @@ export async function toggleDiaryReaction(
       if (entry && entry.userId !== user.id) {
         await sendWebPush({
           targetUserId: entry.userId,
+          respectPaused: true,
+          timeoutMs: 2500,
           payload: {
             title: `${emoji} ${user.displayName} reacted to your diary`,
             body: entry.title ? `"${entry.title}"` : 'Tap to see their reaction 💕',
@@ -137,7 +139,7 @@ export async function toggleDiaryReaction(
 export async function addDiaryReply(
   entryId: number,
   message: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; reply?: DiaryReplyItem; error?: string }> {
   try {
     const user = await getCurrentUser();
     if (!user) return { success: false, error: 'Not authenticated' };
@@ -146,7 +148,7 @@ export async function addDiaryReply(
     if (!clean) return { success: false, error: 'Reply cannot be empty.' };
 
     await ensureDiaryExtensionTables();
-    await prisma.diaryReply.create({
+    const created = await prisma.diaryReply.create({
       data: {
         entryId,
         userId: user.id,
@@ -161,6 +163,8 @@ export async function addDiaryReply(
     if (entry) {
       await sendWebPush({
         excludeUserId: user.id,
+        respectPaused: true,
+        timeoutMs: 2500,
         payload: {
           title: `💌 P.S. from ${user.displayName}`,
           body: clean.slice(0, 120),
@@ -171,7 +175,16 @@ export async function addDiaryReply(
     }
 
     revalidatePath(`/diary/${entryId}`);
-    return { success: true };
+    return {
+      success: true,
+      reply: {
+        id: created.id,
+        message: created.message,
+        authorName: user.displayName,
+        isMine: true,
+        createdAt: created.createdAt.toISOString(),
+      },
+    };
   } catch (error) {
     console.error('Failed to add diary reply:', error);
     return { success: false, error: 'Unable to send reply.' };

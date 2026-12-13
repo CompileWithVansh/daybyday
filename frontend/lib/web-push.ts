@@ -1,6 +1,6 @@
 import webpush from 'web-push';
 import prisma from '@/lib/prisma';
-import { ensurePushTables } from '@/lib/app-setting';
+import { ensureAppSettingTable, ensurePushTables } from '@/lib/app-setting';
 
 export interface WebPushPayload {
   title: string;
@@ -28,15 +28,28 @@ export function getVapidConfig(): {
 
 /**
  * Sends a Web Push notification to matching subscribed devices and prunes expired endpoints.
+ * Always enforces a short timeout so slow/offline push endpoints never block user actions.
  */
 export async function sendWebPush(options: {
   payload: WebPushPayload;
   targetUserId?: number;
   excludeUserId?: number;
-}): Promise<{ sent: number; failed: number; configured: boolean }> {
+  respectPaused?: boolean;
+  timeoutMs?: number;
+}): Promise<{ sent: number; failed: number; configured: boolean; skippedPaused?: boolean }> {
   const vapid = getVapidConfig();
   if (!vapid) {
     return { sent: 0, failed: 0, configured: false };
+  }
+
+  if (options.respectPaused) {
+    await ensureAppSettingTable();
+    const setting = await prisma.appSetting.findUnique({
+      where: { key: 'notifications_enabled' },
+    });
+    if (setting && setting.value === 'false') {
+      return { sent: 0, failed: 0, configured: true, skippedPaused: true };
+    }
   }
 
   webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
@@ -64,10 +77,11 @@ export async function sendWebPush(options: {
     tag: options.payload.tag || `daybyday-${Date.now()}`,
   });
 
+  const timeoutMs = options.timeoutMs ?? 3000;
   let sent = 0;
   let failed = 0;
 
-  await Promise.all(
+  const deliverAll = Promise.all(
     subscriptions.map(async (sub) => {
       try {
         await webpush.sendNotification(
@@ -75,7 +89,8 @@ export async function sendWebPush(options: {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
-          payloadString
+          payloadString,
+          { timeout: timeoutMs, TTL: 86400 }
         );
         sent++;
       } catch (err: unknown) {
@@ -87,6 +102,11 @@ export async function sendWebPush(options: {
       }
     })
   );
+
+  await Promise.race([
+    deliverAll,
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
 
   return { sent, failed, configured: true };
 }

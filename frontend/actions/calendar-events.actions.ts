@@ -7,6 +7,7 @@ import { ensureCalendarEventTable } from '@/lib/app-setting';
 import {
   getIstDateInfo,
   sanitizeParsedEvent,
+  fallbackParseHinglishEvent,
   formatEventTime,
   type EventCategory,
   type ParsedCalendarEvent,
@@ -180,10 +181,12 @@ export async function createCalendarEvent(input: {
       },
     });
 
-    // Notify partner immediately when an event is added (best-effort)
+    // Notify partner immediately when an event is added (best-effort, non-blocking)
     const timeLabel = formatEventTime(cleanTime);
     await sendWebPush({
       excludeUserId: user.id,
+      respectPaused: true,
+      timeoutMs: 2500,
       payload: {
         title: `${created.emoji} New ${created.category}: ${created.title}`,
         body: `${user.displayName} added "${created.title}" on ${created.date}${timeLabel ? ` at ${timeLabel}` : ''}.`,
@@ -268,9 +271,16 @@ export async function deleteCalendarEvent(id: number): Promise<{ success: boolea
 /**
  * Uses Gemini Flash to parse Hinglish or English text into structured Calendar Event fields.
  */
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+
+/**
+ * Uses Gemini (multi-model with timeout) to parse a natural English or Hinglish event description,
+ * falling back to the built-in Hinglish parser if Gemini is unavailable or rate-limited.
+ */
 export async function parseEventWithGemini(text: string): Promise<{
   success: boolean;
   data?: ParsedCalendarEvent;
+  notice?: string;
   error?: string;
 }> {
   try {
@@ -280,12 +290,17 @@ export async function parseEventWithGemini(text: string): Promise<{
     const input = text?.trim();
     if (!input) return { success: false, error: 'Type an event in English or Hinglish first.' };
 
+    const ist = getIstDateInfo();
     const apiKey = process.env.GEMINI_API_KEY?.trim();
+
     if (!apiKey) {
-      return { success: false, error: 'GEMINI_API_KEY is not configured. Please fill the fields manually.' };
+      return {
+        success: true,
+        data: fallbackParseHinglishEvent(input, ist.dateStr),
+        notice: 'Filled with quick Hinglish parser (no GEMINI_API_KEY set).',
+      };
     }
 
-    const ist = getIstDateInfo();
     const prompt = `You are a calendar event parser for a couple app (English + Hinglish).
 Today in IST (Asia/Kolkata) is ${ist.dateStr} (${ist.weekday}).
 Convert the user's text into ONLY a valid JSON object (no markdown):
@@ -303,35 +318,66 @@ Rules:
 - If year is omitted, pick the upcoming occurrence on or after ${ist.dateStr}.
 User text: ${JSON.stringify(input)}`;
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 256,
-          responseMimeType: 'application/json',
-        },
-      }),
-    });
+    let lastStatus = '';
 
-    if (!response.ok) {
-      return { success: false, error: 'AI helper is temporarily busy. Please fill the fields manually.' };
+    for (const model of GEMINI_MODELS) {
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5500);
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 600,
+              responseMimeType: 'application/json',
+            },
+          }),
+        }).finally(() => clearTimeout(timer));
+
+        if (!response.ok) {
+          lastStatus = `${model}: ${response.status}`;
+          console.warn('Gemini Magic Fill HTTP error:', lastStatus);
+          continue;
+        }
+
+        const payload = (await response.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (!rawText) {
+          lastStatus = `${model}: empty`;
+          continue;
+        }
+
+        const parsed = sanitizeParsedEvent(rawText, ist.dateStr);
+        if (parsed.success && parsed.data) {
+          return parsed;
+        }
+        lastStatus = `${model}: parse error`;
+      } catch (err) {
+        lastStatus = `${model}: ${err instanceof Error ? err.name : 'network error'}`;
+      }
     }
 
-    const payload = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    // Automatic built-in Hinglish/English fallback so Magic Fill never leaves the user blocked
+    return {
+      success: true,
+      data: fallbackParseHinglishEvent(input, ist.dateStr),
+      notice: `Quick-filled with built-in parser (${lastStatus || 'AI unavailable'}). Check & adjust if needed!`,
     };
-    const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!rawText) {
-      return { success: false, error: 'No response from AI. Please fill the fields manually.' };
-    }
-
-    return sanitizeParsedEvent(rawText, ist.dateStr);
   } catch (error) {
     console.error('Gemini event parse failed:', error);
-    return { success: false, error: 'Could not parse event right now. Please fill manually.' };
+    const ist = getIstDateInfo();
+    return {
+      success: true,
+      data: fallbackParseHinglishEvent(text.trim(), ist.dateStr),
+      notice: 'Quick-filled with built-in parser. Check & adjust if needed!',
+    };
   }
 }

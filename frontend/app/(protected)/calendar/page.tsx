@@ -257,19 +257,27 @@ export default function CalendarPage() {
   const handleMagicFill = async () => {
     setAiError(null);
     setAiParsing(true);
-    const res = await parseEventWithGemini(aiPromptText);
-    setAiParsing(false);
+    try {
+      const res = await parseEventWithGemini(aiPromptText);
 
-    if (res.success && res.data) {
-      setEvTitle(res.data.title);
-      setEvDate(res.data.date);
-      setEvTime(res.data.time || '');
-      setEvCategory(res.data.category);
-      setEvEmoji(res.data.emoji);
-      setEvNotes(res.data.notes);
-      setEvRepeatYearly(res.data.repeatYearly);
-    } else {
-      setAiError(res.error || 'Could not parse event text.');
+      if (res.success && res.data) {
+        setEvTitle(res.data.title);
+        setEvDate(res.data.date);
+        setEvTime(res.data.time || '');
+        setEvCategory(res.data.category);
+        setEvEmoji(res.data.emoji);
+        setEvNotes(res.data.notes);
+        setEvRepeatYearly(res.data.repeatYearly);
+        if (res.notice) {
+          setAiError(res.notice);
+        }
+      } else {
+        setAiError(res.error || 'Could not parse event text.');
+      }
+    } catch {
+      setAiError('Could not reach Magic Fill right now. Please fill manually.');
+    } finally {
+      setAiParsing(false);
     }
   };
 

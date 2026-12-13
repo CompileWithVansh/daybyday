@@ -643,17 +643,27 @@ export default function DiaryEntryPage() {
     if (!msg || sendingReply) return;
 
     setSendingReply(true);
-    const res = await addDiaryReply(existingEntry.id, msg);
-    if (res.success) {
-      setReplyText('');
-      const inter = await getDiaryInteractions(existingEntry.id);
-      if (inter.success && inter.replies) {
-        setReplies(inter.replies);
+    setError(null);
+    try {
+      const res = await addDiaryReply(existingEntry.id, msg);
+      if (res.success) {
+        setReplyText('');
+        if (res.reply) {
+          setReplies((prev) => [...prev, res.reply!]);
+        } else {
+          const inter = await getDiaryInteractions(existingEntry.id);
+          if (inter.success && inter.replies) {
+            setReplies(inter.replies);
+          }
+        }
+      } else {
+        setError(res.error || 'Could not send P.S. note');
       }
-    } else {
-      setError(res.error || 'Could not send P.S. note');
+    } catch {
+      setError('Could not send P.S. note right now. Please try again.');
+    } finally {
+      setSendingReply(false);
     }
-    setSendingReply(false);
   };
 
   if (loading) {
