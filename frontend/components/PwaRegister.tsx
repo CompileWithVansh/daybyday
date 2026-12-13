@@ -10,6 +10,7 @@ export default function PwaRegister() {
     isStandalone,
     isIOS,
     isOnline,
+    isPrompting,
     promptInstall,
     dismissBanner,
   } = usePwaInstall();
@@ -19,32 +20,41 @@ export default function PwaRegister() {
   const [syncToast, setSyncToast] = useState<string | null>(null);
   const prevOnlineRef = useRef<boolean>(isOnline);
 
-  // Register service worker
+  // Register service worker immediately if page already loaded (Next.js hydration often runs after 'load')
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker
-          .register('/sw.js')
-          .then((reg) => {
-            console.log('DayByDay Service Worker registered with scope:', reg.scope);
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
 
-            // Handle service worker updates
-            reg.onupdatefound = () => {
-              const installingWorker = reg.installing;
-              if (installingWorker) {
-                installingWorker.onstatechange = () => {
-                  if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                    console.log('New version of DayByDay available!');
-                  }
-                };
-              }
-            };
-          })
-          .catch((err) => {
-            console.error('Service Worker registration failed:', err);
-          });
-      });
+    const registerSW = () => {
+      navigator.serviceWorker
+        .register('/sw.js', { updateViaCache: 'none' })
+        .then((reg) => {
+          reg.update().catch(() => {});
+
+          reg.onupdatefound = () => {
+            const installingWorker = reg.installing;
+            if (installingWorker) {
+              installingWorker.onstatechange = () => {
+                if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                  installingWorker.postMessage({ type: 'SKIP_WAITING' });
+                }
+              };
+            }
+          };
+        })
+        .catch((err) => {
+          console.error('Service Worker registration failed:', err);
+        });
+    };
+
+    if (document.readyState === 'complete') {
+      registerSW();
+      return;
     }
+
+    window.addEventListener('load', registerSW, { once: true });
+    return () => {
+      window.removeEventListener('load', registerSW);
+    };
   }, []);
 
   // Monitor offline & sync on reconnect
@@ -126,9 +136,10 @@ export default function PwaRegister() {
             {canPrompt ? (
               <button
                 onClick={promptInstall}
-                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-bold shadow-sm hover:from-pink-600 hover:to-rose-600 active:scale-95 transition-all"
+                disabled={isPrompting}
+                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 text-white text-xs font-bold shadow-sm hover:from-pink-600 hover:to-rose-600 active:scale-95 transition-all disabled:opacity-60"
               >
-                Install
+                {isPrompting ? 'Opening...' : 'Install'}
               </button>
             ) : isIOS ? (
               <button

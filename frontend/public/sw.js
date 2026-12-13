@@ -1,28 +1,24 @@
-const CACHE_NAME = 'daybyday-pwa-v5';
+const CACHE_NAME = 'daybyday-pwa-v6';
 const PRECACHE_ASSETS = [
-  '/',
-  '/home',
-  '/diary',
-  '/diary/new',
-  '/manifest.json',
+  '/login',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/apple-touch-icon.png'
 ];
 
-// Install event - precache core static shell assets
+// Install event - precache lightweight static shell assets only (no auth-redirecting routes)
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_ASSETS).catch((err) => {
-        console.warn('PWA precache warning:', err);
-      });
+      return Promise.allSettled(
+        PRECACHE_ASSETS.map((asset) => cache.add(asset))
+      );
     })
   );
 });
 
-// Activate event - clean up legacy caches
+// Activate event - clean up legacy caches immediately
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
@@ -38,8 +34,14 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Skip non-GET requests or API requests (do not cache backend actions)
-  if (request.method !== 'GET' || url.pathname.startsWith('/api') || url.origin !== location.origin) {
+  // Skip non-GET, API, cross-origin, and manifest/sw requests so Chrome always sees fresh PWA metadata
+  if (
+    request.method !== 'GET' ||
+    url.origin !== location.origin ||
+    url.pathname.startsWith('/api') ||
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/sw.js'
+  ) {
     return;
   }
 
@@ -48,17 +50,20 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          // Never cache redirects (e.g. 307 to /login) or error pages
+          if (response && response.status === 200 && !response.redirected) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
           return response;
         })
         .catch(() => {
           return caches.match(request).then((cached) => {
             if (cached) return cached;
             if (url.pathname.startsWith('/diary')) {
-              return caches.match('/diary') || caches.match('/home') || caches.match('/');
+              return caches.match('/diary') || caches.match('/home') || caches.match('/login');
             }
-            return caches.match('/home') || caches.match('/');
+            return caches.match('/home') || caches.match('/login') || caches.match('/');
           });
         })
     );
@@ -69,22 +74,23 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
       if (cachedResponse) {
-        // Fetch background refresh
         fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
             caches.open(CACHE_NAME).then((cache) => cache.put(request, networkResponse));
           }
         }).catch(() => {});
         return cachedResponse;
       }
 
-      return fetch(request).then((response) => {
-        if (response && response.status === 200) {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-        }
-        return response;
-      });
+      return fetch(request)
+        .then((response) => {
+          if (response && response.status === 200 && !response.redirected) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => Response.error());
     })
   );
 });

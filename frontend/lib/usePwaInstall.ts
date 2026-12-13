@@ -7,91 +7,121 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+// Shared module-level state so `beforeinstallprompt` is never missed during hydration
+// or lost between PwaRegister and Settings, and never reused after consumption.
+let sharedDeferredPrompt: BeforeInstallPromptEvent | null = null;
+let sharedIsInstalled = false;
+let listenersAttached = false;
+const subscribers = new Set<() => void>();
+
+function notifySubscribers() {
+  subscribers.forEach((cb) => cb());
+}
+
+function ensureGlobalListeners() {
+  if (typeof window === 'undefined' || listenersAttached) return;
+  listenersAttached = true;
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    sharedDeferredPrompt = e as BeforeInstallPromptEvent;
+    notifySubscribers();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    sharedIsInstalled = true;
+    sharedDeferredPrompt = null;
+    notifySubscribers();
+  });
+}
+
+ensureGlobalListeners();
+
 export function usePwaInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstallable, setIsInstallable] = useState(false);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
+    () => sharedDeferredPrompt
+  );
+  const [isInstalled, setIsInstalled] = useState(() => sharedIsInstalled);
   const [isStandalone, setIsStandalone] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
-  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  const [isPrompting, setIsPrompting] = useState(false);
+  const [swUpdateAvailable] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    // Initial online status check
-    setIsOnline(navigator.onLine);
+    ensureGlobalListeners();
 
+    const syncSharedState = () => {
+      setDeferredPrompt(sharedDeferredPrompt);
+      if (sharedIsInstalled) {
+        setIsInstalled(true);
+      }
+    };
+
+    subscribers.add(syncSharedState);
+    syncSharedState();
+
+    setIsOnline(navigator.onLine);
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Detect standalone PWA state (App running after installation)
     const checkStandalone = () => {
       const isStandaloneMode =
         window.matchMedia('(display-mode: standalone)').matches ||
-        (window.navigator as any).standalone === true ||
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
         document.referrer.includes('android-app://');
       setIsStandalone(isStandaloneMode);
       if (isStandaloneMode) {
+        sharedIsInstalled = true;
         setIsInstalled(true);
       }
     };
 
     checkStandalone();
 
-    // Detect iOS devices (Safari does not support beforeinstallprompt, requires manual Add to Home Screen)
     const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIOS(isIosDevice);
+    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
 
-    // Check saved dismissal preference in localStorage
-    const isBannerDismissed = localStorage.getItem('daybyday_pwa_dismissed') === 'true';
-    setDismissed(isBannerDismissed);
-
-    // Listen for beforeinstallprompt event (Android / Chrome / Edge / Brave / Desktop)
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-      setIsInstallable(true);
-    };
-
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setIsInstallable(false);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
+    setDismissed(localStorage.getItem('daybyday_pwa_dismissed') === 'true');
 
     return () => {
+      subscribers.delete(syncSharedState);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
     };
   }, []);
 
   const promptInstall = useCallback(async () => {
-    if (!deferredPrompt) {
+    const promptEvent = sharedDeferredPrompt || deferredPrompt;
+    if (!promptEvent || isPrompting) {
       return false;
     }
+
+    setIsPrompting(true);
+    // Clear immediately so a single-use BeforeInstallPromptEvent can never be prompted twice
+    sharedDeferredPrompt = null;
+    notifySubscribers();
+
     try {
-      await deferredPrompt.prompt();
-      const choiceResult = await deferredPrompt.userChoice;
+      await promptEvent.prompt();
+      const choiceResult = await promptEvent.userChoice;
       if (choiceResult.outcome === 'accepted') {
+        sharedIsInstalled = true;
         setIsInstalled(true);
-        setIsInstallable(false);
-        setDeferredPrompt(null);
+        notifySubscribers();
         return true;
       }
     } catch (err) {
       console.warn('PWA install prompt error:', err);
+    } finally {
+      setIsPrompting(false);
     }
     return false;
-  }, [deferredPrompt]);
+  }, [deferredPrompt, isPrompting]);
 
   const dismissBanner = useCallback(() => {
     setDismissed(true);
@@ -103,13 +133,16 @@ export function usePwaInstall() {
     localStorage.removeItem('daybyday_pwa_dismissed');
   }, []);
 
+  const canPrompt = !!deferredPrompt;
+
   return {
-    isInstallable: isInstallable && !dismissed && !isStandalone,
-    canPrompt: !!deferredPrompt,
+    isInstallable: canPrompt && !dismissed && !isStandalone && !isInstalled,
+    canPrompt,
     isInstalled,
     isStandalone,
     isIOS,
     isOnline,
+    isPrompting,
     swUpdateAvailable,
     dismissed,
     promptInstall,

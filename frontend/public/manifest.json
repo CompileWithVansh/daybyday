@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "DayByDay - Couple Countdown",
   "short_name": "DayByDay",
   "description": "A private couple app for counting down the days until you meet again",
@@ -33,34 +34,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "/icons/apple-touch-icon.png",
-      "sizes": "180x180",
-      "type": "image/png"
-    }
-  ],
-  "shortcuts": [
-    {
-      "name": "Home Countdown",
-      "short_name": "Countdown",
-      "description": "See how many days left until you meet",
-      "url": "/home",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Love Diary",
-      "short_name": "Diary",
-      "description": "Open private couple diary entries",
-      "url": "/diary",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
-    },
-    {
-      "name": "Photo Gallery",
-      "short_name": "Gallery",
-      "description": "View shared romantic photos",
-      "url": "/gallery",
-      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

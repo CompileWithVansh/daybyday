@@ -204,7 +204,7 @@ export default function SettingsPage() {
 }
 
 function PwaSettingsSection() {
-  const { isInstalled, isStandalone, canPrompt, isIOS, isOnline, promptInstall } = usePwaInstall();
+  const { isInstalled, isStandalone, canPrompt, isIOS, isOnline, isPrompting, promptInstall } = usePwaInstall();
   const [showIosTip, setShowIosTip] = useState(false);
 
   return (
@@ -233,8 +233,8 @@ function PwaSettingsSection() {
           <span>✨</span> DayByDay App is installed on this device!
         </div>
       ) : canPrompt ? (
-        <PinkButton onClick={promptInstall} className="w-full text-xs py-2.5">
-          Install DayByDay App
+        <PinkButton onClick={promptInstall} disabled={isPrompting} className="w-full text-xs py-2.5">
+          {isPrompting ? 'Opening Install Prompt...' : 'Install DayByDay App'}
         </PinkButton>
       ) : isIOS ? (
         <div>
@@ -256,8 +256,11 @@ function PwaSettingsSection() {
           )}
         </div>
       ) : (
-        <div className="p-3 bg-pink-50 rounded-xl text-xs text-pink-700">
-          Open this website in Chrome or Safari on your mobile device to install the app.
+        <div className="p-3.5 bg-pink-50 rounded-xl border border-pink-100 text-xs text-pink-800 space-y-1.5">
+          <p className="font-semibold">Install via Chrome Menu (Android):</p>
+          <p className="text-[11px] text-pink-700 leading-relaxed">
+            Tap the <strong>⋮</strong> menu in Chrome &rarr; <strong>Add to home screen</strong> &rarr; <strong>Install</strong> (or <strong>Create shortcut</strong> if your device takes too long to install).
+          </p>
         </div>
       )}
     </div>
