@@ -239,6 +239,57 @@ export async function updateAnnotation(
 }
 
 /**
+ * Automatically marks today's date as completed for the current user when they open the app.
+ * Preserves any existing emojis or notes on that date.
+ */
+export async function autoMarkTodayCompleted(localDateStr: string): Promise<ActionResult> {
+  try {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(localDateStr)) {
+      return { success: false, error: 'Invalid date format' };
+    }
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    const dateObj = new Date(localDateStr + 'T12:00:00.000Z');
+    const dayStart = new Date(localDateStr + 'T00:00:00.000Z');
+    const dayEnd = new Date(localDateStr + 'T23:59:59.999Z');
+
+    const existing = await prisma.calendarAnnotation.findFirst({
+      where: {
+        userId: user.id,
+        date: { gte: dayStart, lte: dayEnd },
+      },
+    });
+
+    if (existing) {
+      if (!existing.completed) {
+        await prisma.calendarAnnotation.update({
+          where: { id: existing.id },
+          data: { completed: true },
+        });
+      }
+    } else {
+      await prisma.calendarAnnotation.create({
+        data: {
+          date: dateObj,
+          completed: true,
+          emojis: '[]',
+          note: '',
+          userId: user.id,
+        },
+      });
+    }
+
+    return { success: true };
+  } catch (error) {
+    return {
+      success: false,
+      error: 'Unable to auto-mark today.',
+    };
+  }
+}
+
+/**
  * Gets a formatted monthly summary for a given month/year.
  * Returns annotations grouped with counts and emoji highlights.
  */

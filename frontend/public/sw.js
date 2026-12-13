@@ -1,4 +1,4 @@
-const CACHE_NAME = 'daybyday-pwa-v6';
+const CACHE_NAME = 'daybyday-pwa-v7';
 const PRECACHE_ASSETS = [
   '/login',
   '/icons/icon-192.png',
@@ -102,18 +102,52 @@ self.addEventListener('message', (event) => {
   }
 });
 
+// Web Push listener (wakes Service Worker for lock-screen notifications when app is closed)
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'DayByDay 💕',
+    body: 'You have a new reminder!',
+    url: '/home',
+    tag: 'daybyday-push',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: payload.tag || 'daybyday-push',
+      data: { url: payload.url || '/home' },
+      vibrate: [200, 100, 200],
+    })
+  );
+});
+
 // Notification click listener
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl = event.notification.data?.url || '/home';
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if (client.url && 'focus' in client) {
+          if ('navigate' in client && !client.url.includes(targetUrl)) {
+            client.navigate(targetUrl).catch(() => {});
+          }
           return client.focus();
         }
       }
       if (clients.openWindow) {
-        return clients.openWindow('/home');
+        return clients.openWindow(targetUrl);
       }
     })
   );

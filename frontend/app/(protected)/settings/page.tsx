@@ -7,6 +7,8 @@ import { PageTransition } from '@/components/PageTransition';
 import { getMeetingDate, setMeetingDate } from '@/actions/meeting.actions';
 import { logout, getProfile, getSecurityStatus, updateAccountSecurity } from '@/actions/auth.actions';
 import { getNotificationsEnabled, setNotificationsEnabled } from '@/actions/notification.actions';
+import { getPushClientConfig } from '@/actions/push.actions';
+import { ensureWebPushSubscribed } from '@/lib/push-client';
 import { usePwaInstall } from '@/lib/usePwaInstall';
 import { getCachedEntries, getSyncQueue, syncPendingEntries } from '@/lib/offlineStorage';
 
@@ -147,6 +149,9 @@ export default function SettingsPage() {
 
         <OfflineDiarySettingsSection />
       </PinkCard>
+
+      {/* Lock-Screen Push Notifications (both profiles can enable permission on their device) */}
+      <LockScreenPushSection />
 
       {/* Vansh-only Notifications Control */}
       <NotificationControlSection />
@@ -300,6 +305,113 @@ function OfflineDiarySettingsSection() {
         </p>
       )}
     </div>
+  );
+}
+
+function LockScreenPushSection() {
+  const [supported, setSupported] = useState(true);
+  const [permission, setPermission] = useState<'default' | 'granted' | 'denied'>('default');
+  const [isSubscribed, setIsSubscribed] = useState(false);
+  const [hasVapidKey, setHasVapidKey] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [enabling, setEnabling] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    if (
+      typeof window === 'undefined' ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      setSupported(false);
+      setLoading(false);
+      return;
+    }
+
+    setPermission(Notification.permission);
+    getPushClientConfig()
+      .then((cfg) => {
+        if (!mounted) return;
+        setHasVapidKey(Boolean(cfg.publicKey));
+        setIsSubscribed(cfg.isSubscribed);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (mounted) setLoading(false);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  if (!supported || loading) return null;
+
+  const handleEnable = async () => {
+    setEnabling(true);
+    setFeedback(null);
+    try {
+      const perm = await Notification.requestPermission();
+      setPermission(perm);
+      if (perm !== 'granted') {
+        setFeedback('Notification permission denied. Please allow notifications in browser/app settings.');
+        setEnabling(false);
+        return;
+      }
+
+      const res = await ensureWebPushSubscribed();
+      if (res.ok) {
+        setIsSubscribed(true);
+        setFeedback('Lock-screen notifications are active on this device! 💕');
+      } else if (res.reason === 'no-vapid') {
+        setFeedback('Push keys are not configured on the server yet.');
+      } else {
+        setFeedback('Could not register device push. Please try again after reloading.');
+      }
+    } catch {
+      setFeedback('Could not enable lock-screen notifications.');
+    }
+    setEnabling(false);
+  };
+
+  return (
+    <PinkCard>
+      <h2 className="text-lg font-semibold text-pink-800 mb-2 flex items-center gap-2">
+        <span>📱</span> Lock-Screen Notifications
+      </h2>
+      <p className="text-xs text-pink-600 mb-3 leading-relaxed">
+        Receive exam, occasion, and daily reminders directly on your lock screen even when the app is closed.
+      </p>
+
+      {permission === 'granted' && isSubscribed ? (
+        <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+          <span>✅</span> Lock-screen notifications active on this device
+        </div>
+      ) : !hasVapidKey ? (
+        <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900">
+          Add <code className="font-mono">NEXT_PUBLIC_VAPID_PUBLIC_KEY</code> &amp;{' '}
+          <code className="font-mono">VAPID_PRIVATE_KEY</code> in Vercel to activate lock-screen push.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={handleEnable}
+            disabled={enabling}
+            className="w-full py-2.5 px-4 rounded-xl bg-pink-500 hover:bg-pink-600 active:scale-95 text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-60"
+          >
+            {enabling ? 'Enabling...' : 'Enable Lock-Screen Notifications'}
+          </button>
+          {feedback && (
+            <p className="text-xs text-center font-medium text-pink-700 bg-pink-50 p-2 rounded-xl border border-pink-100">
+              {feedback}
+            </p>
+          )}
+        </div>
+      )}
+    </PinkCard>
   );
 }
 
