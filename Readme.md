@@ -1,3 +1,10 @@
+## 📱 Android App (APK)
+
+- **Direct Download (Latest):** [Download DayByDay.apk (v1.0.1)](https://github.com/CompileWithVansh/daybyday/releases/latest/download/DayByDay.apk)
+- **All Releases:** [GitHub Releases](https://github.com/CompileWithVansh/daybyday/releases)
+
+---
+
 This is actually a really cute project. Since you're already comfortable with web development, I'd make it feel like a private relationship OS instead of just a website.
 
 ## ❤️ Home Screen
