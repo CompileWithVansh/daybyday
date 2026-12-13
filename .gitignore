@@ -10,3 +10,8 @@ backend/.tmp/
 backend/.cache/
 backend/build/
 backend/dist/
+android-twa/
+*.apk
+*.idsig
+*.keystore
+*.jks

@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.countingdays.twa",
+      "sha256_cert_fingerprints": [
+        "4C:5C:FF:53:9F:44:D3:28:1B:C4:EF:72:26:FF:C4:55:17:72:D6:1A:A6:AA:C2:91:E1:E9:56:C0:C9:67:C9:89"
+      ]
+    }
+  }
+]
