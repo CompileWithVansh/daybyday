@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { PageTransition } from '@/components/PageTransition';
 import {
   getMusicRoomSnapshot,
@@ -77,6 +77,7 @@ declare global {
 }
 
 export default function MusicRoomPage() {
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [roomState, setRoomState] = useState<MusicRoomStateDTO | null>(null);
@@ -544,6 +545,62 @@ export default function MusicRoomPage() {
     }
   }, [messages.length, activeTab]);
 
+  // Register MediaSession controls + keep Screen Wake Lock while actively playing
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator && roomState?.trackTitle) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: roomState.trackTitle,
+          artist: roomState.trackArtist || 'Two Beats',
+          artwork: roomState.coverUrl
+            ? [{ src: roomState.coverUrl, sizes: '512x512', type: 'image/jpeg' }]
+            : [],
+        });
+        navigator.mediaSession.setActionHandler('play', () => handleTogglePlayPause());
+        navigator.mediaSession.setActionHandler('pause', () => handleTogglePlayPause());
+        navigator.mediaSession.setActionHandler('previoustrack', () => handleSkip('prev'));
+        navigator.mediaSession.setActionHandler('nexttrack', () => handleSkip('next'));
+      } catch {}
+    }
+  });
+
+  useEffect(() => {
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    const reqWake = async () => {
+      if (
+        roomState?.isPlaying &&
+        typeof navigator !== 'undefined' &&
+        'wakeLock' in navigator
+      ) {
+        try {
+          wakeLock = await (
+            navigator as unknown as {
+              wakeLock: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+            }
+          ).wakeLock.request('screen');
+        } catch {}
+      }
+    };
+    reqWake();
+
+    const handleVisibilitySync = () => {
+      if (document.visibilityState === 'visible') {
+        reqWake();
+        pollMusicRoomDelta(lastChatIdRef.current).then((res) => {
+          if (res.success && res.roomState) {
+            applyRemoteRoomState(res.roomState, true);
+          }
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilitySync);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilitySync);
+      wakeLock?.release().catch(() => {});
+    };
+  }, [roomState?.isPlaying, applyRemoteRoomState]);
+
   const handleTogglePlayPause = async () => {
     unlockAudioOnGesture();
     if (!roomState?.youtubeVideoId) return;
@@ -794,7 +851,7 @@ export default function MusicRoomPage() {
 
   return (
     <PageTransition>
-      <div className="min-h-screen bg-[#0B0B10] text-zinc-100 relative overflow-x-hidden">
+      <div className="min-h-screen bg-[#0B0B10] text-zinc-100 relative overflow-x-hidden -mb-24">
         {/* Ambient Dark Crystal Glow */}
         <div className="pointer-events-none fixed inset-0 overflow-hidden">
           <div className="absolute -top-24 -left-16 w-72 h-72 rounded-full bg-rose-600/15 blur-3xl" />
@@ -803,26 +860,37 @@ export default function MusicRoomPage() {
 
         <div
           className={`relative z-10 p-3 sm:p-4 max-w-xl mx-auto space-y-3 ${
-            activeTab === 'playlists' ? 'pb-52' : 'pb-24'
+            activeTab === 'playlists' ? 'pb-40' : 'pb-10'
           }`}
         >
-          {/* ROW 1: Back | Center Title (= Tap to Sync) | Cute Invite Icon */}
+          {/* ROW 1: Aligned Back | Center Title (= Tap to Sync) | Bare Invite Emoji */}
           <div className="flex items-center justify-between gap-2 backdrop-blur-2xl bg-white/[0.06] border border-white/10 rounded-2xl px-3.5 py-2.5 shadow-lg">
-            <Link
-              href="/settings"
-              className="text-pink-300 hover:text-white text-xs font-semibold shrink-0"
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.history.length > 1) {
+                  router.back();
+                } else {
+                  router.push('/home');
+                }
+              }}
+              className="w-16 flex items-center gap-1 text-pink-300 hover:text-white text-xs font-semibold shrink-0 active:scale-95 transition-all"
+              aria-label="Go back"
             >
-              ← Back
-            </Link>
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 shrink-0">
+                <path fillRule="evenodd" d="M17 10a.75.75 0 01-.75.75H5.612l4.158 3.96a.75.75 0 11-1.04 1.08l-5.5-5.25a.75.75 0 010-1.08l5.5-5.25a.75.75 0 111.04 1.08L5.612 9.25H16.25A.75.75 0 0117 10z" clipRule="evenodd" />
+              </svg>
+              <span>Back</span>
+            </button>
 
             <button
               type="button"
               onClick={handleTitleSync}
-              className="flex items-center gap-2 px-3 py-1 rounded-full hover:bg-white/10 active:scale-95 transition-all"
+              className="flex items-center justify-center gap-2 px-3 py-1 rounded-full hover:bg-white/10 active:scale-95 transition-all whitespace-nowrap"
               title="Tap to sync playback together"
             >
               <span
-                className={`w-2.5 h-2.5 rounded-full transition-all ${
+                className={`w-2.5 h-2.5 rounded-full transition-all shrink-0 ${
                   partnerConnected
                     ? 'bg-emerald-400 shadow-[0_0_8px_#34d399] animate-pulse'
                     : 'bg-zinc-500'
@@ -844,7 +912,7 @@ export default function MusicRoomPage() {
               type="button"
               onClick={handleInvite}
               disabled={inviting}
-              className="w-8 h-8 rounded-full bg-pink-500/20 hover:bg-pink-500/35 border border-pink-400/40 text-pink-200 flex items-center justify-center active:scale-90 transition-all disabled:opacity-50 text-xs font-bold shrink-0"
+              className="w-16 flex items-center justify-end text-pink-200 hover:text-white active:scale-90 transition-all disabled:opacity-50 text-base font-bold shrink-0"
               aria-label="Invite partner"
               title="Invite partner"
             >
@@ -919,12 +987,12 @@ export default function MusicRoomPage() {
             </button>
           </div>
 
-          {/* PERSISTENT PLAYER: In-flow at TOP when on Chat tab, docked at BOTTOM when on Playlists tab */}
+          {/* PERSISTENT PLAYER: In-flow at TOP when on Chat tab, docked flush at BOTTOM when on Playlists tab */}
           <div
             className={
               activeTab === 'chat'
                 ? 'relative z-20'
-                : 'fixed bottom-16 left-0 right-0 z-40 px-3 pb-2 pointer-events-none'
+                : 'fixed bottom-3 left-0 right-0 z-40 px-3 pointer-events-none'
             }
           >
             <div
@@ -963,15 +1031,15 @@ export default function MusicRoomPage() {
                   <p className="text-[11px] text-zinc-400 truncate">
                     {roomState?.trackArtist || 'Tap Two Beats 💕 at top anytime to sync'}
                   </p>
-                  <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-0.5">
-                    {roomState?.updatedByName && <span>By {roomState.updatedByName}</span>}
+                  <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-0.5 whitespace-nowrap overflow-hidden">
+                    {roomState?.updatedByName && <span className="truncate">By {roomState.updatedByName}</span>}
                     {driftSec !== null && roomState?.youtubeVideoId && (
                       <span
-                        className={
+                        className={`shrink-0 ${
                           driftSec <= 1.5
                             ? 'text-emerald-400 font-semibold'
                             : 'text-amber-400 font-semibold'
-                        }
+                        }`}
                       >
                         • {driftSec <= 1.5 ? '● Synced' : `${driftSec}s drift`}
                       </span>
@@ -1056,11 +1124,7 @@ export default function MusicRoomPage() {
                     type="text"
                     value={barInput}
                     onChange={(e) => setBarInput(e.target.value)}
-                    placeholder={
-                      ytConfigured
-                        ? 'Search song, YT link, or Spotify playlist...'
-                        : 'Paste YT link or Spotify playlist...'
-                    }
+                    placeholder="Search song or link..."
                     className="flex-1 min-w-0 px-3 py-2 text-xs bg-black/40 border border-white/10 rounded-xl text-white placeholder:text-zinc-500 outline-none focus:border-pink-400"
                   />
                   <button
@@ -1081,12 +1145,6 @@ export default function MusicRoomPage() {
                     💚 Import
                   </button>
                 </div>
-
-                {!ytConfigured && (
-                  <p className="text-[10px] text-zinc-400 px-1">
-                    Tip: Add <code className="text-pink-300">YOUTUBE_API_KEY</code> in Vercel to search by name (YT &amp; Spotify links already work!).
-                  </p>
-                )}
 
                 {searchResults.length > 0 && (
                   <div className="divide-y divide-white/10 max-h-60 overflow-y-auto rounded-xl bg-black/40 border border-white/10">

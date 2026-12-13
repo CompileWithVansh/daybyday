@@ -157,22 +157,22 @@ export default function SettingsPage() {
       {/* Vansh-only Notifications Control */}
       <NotificationControlSection />
 
-      {/* Music Room (Beta - isolated inside Settings for now) */}
+      {/* Couple Gallery (moved into Settings so Music sits in bottom bar) */}
       <PinkCard>
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-pink-800 flex items-center gap-2">
-              <span>🎧</span> Music Room
+              <span>🖼️</span> Couple Gallery
             </h2>
             <p className="text-xs text-pink-600 mt-1">
-              Import Spotify playlists, listen together in sync, and chat live.
+              View saved couple albums and uploaded photos.
             </p>
           </div>
           <Link
-            href="/music"
+            href="/gallery"
             className="shrink-0 px-4 py-2 rounded-xl bg-pink-500 hover:bg-pink-600 text-white text-xs font-semibold shadow-sm active:scale-95 transition-all"
           >
-            Open 🎵
+            Open 🖼️
           </Link>
         </div>
       </PinkCard>
