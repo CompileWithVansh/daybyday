@@ -5,6 +5,7 @@ import {
   computeSyncedPositionSec,
   formatMusicDuration,
   parseSpotifyEmbedHtml,
+  normalizeTrackKey,
 } from './music-helpers';
 
 describe('music-helpers', () => {
@@ -97,5 +98,11 @@ describe('music-helpers', () => {
         },
       ],
     });
+  });
+
+  it('normalizes track titles & artists consistently for deduplication', () => {
+    expect(normalizeTrackKey('Kesariya (From "Brahmastra")', 'Pritam, Arijit Singh')).toBe(
+      normalizeTrackKey('Kesariya Official Audio', 'Pritam')
+    );
   });
 });

@@ -8,6 +8,7 @@ import {
   pollMusicRoomDelta,
   importSpotifyPlaylist,
   deleteMusicPlaylist,
+  deleteMusicTrack,
   addYouTubeTrackToRoom,
   attachYouTubeToTrack,
   searchYouTubeTracks,
@@ -687,7 +688,6 @@ export default function MusicRoomPage() {
       if (extractYouTubeVideoId(val)) {
         const res = await addYouTubeTrackToRoom({
           youtubeUrl: val,
-          playlistId: expandedPlaylistId,
           playImmediately: true,
           clientId: clientIdRef.current,
         });
@@ -716,20 +716,20 @@ export default function MusicRoomPage() {
     }
   };
 
-  const handlePickSearchResult = async (item: YouTubeSearchResultDTO, saveToQueue: boolean) => {
+  const handlePickSearchResult = async (item: YouTubeSearchResultDTO) => {
     unlockAudioOnGesture();
     const res = await playYouTubeVideoInRoom({
       videoId: item.videoId,
       title: item.title,
       artist: item.artist,
       coverUrl: item.coverUrl,
-      playlistId: expandedPlaylistId,
-      saveToPlaylist: saveToQueue,
       clientId: clientIdRef.current,
     });
     if (res.success && res.roomState) {
       applyRemoteRoomState(res.roomState, true);
-      if (saveToQueue) await refreshPlaylists();
+      setSearchResults([]);
+      setBarInput('');
+      await refreshPlaylists();
       showStatus(`Playing "${item.title}"`);
     } else if (res.error) {
       showStatus(res.error);
@@ -1101,15 +1101,13 @@ export default function MusicRoomPage() {
                       </button>
                     </div>
                     {searchResults.map((item) => (
-                      <div
+                      <button
                         key={item.videoId}
-                        className="flex items-center justify-between gap-2 p-2 hover:bg-white/[0.05]"
+                        type="button"
+                        onClick={() => handlePickSearchResult(item)}
+                        className="w-full flex items-center justify-between gap-2.5 p-2 hover:bg-white/[0.05] text-left"
                       >
-                        <button
-                          type="button"
-                          onClick={() => handlePickSearchResult(item, false)}
-                          className="flex items-center gap-2.5 flex-1 text-left min-w-0"
-                        >
+                        <div className="flex items-center gap-2.5 flex-1 min-w-0">
                           <img
                             src={item.coverUrl}
                             alt={item.title}
@@ -1119,15 +1117,11 @@ export default function MusicRoomPage() {
                             <p className="text-xs font-semibold text-white truncate">{item.title}</p>
                             <p className="text-[10px] text-zinc-400 truncate">{item.artist}</p>
                           </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePickSearchResult(item, true)}
-                          className="px-2 py-1 rounded-lg bg-white/10 hover:bg-pink-500 text-[10px] font-semibold text-zinc-200 hover:text-white shrink-0"
-                        >
-                          + Queue
-                        </button>
-                      </div>
+                        </div>
+                        <span className="px-2 py-1 rounded-lg bg-pink-500/20 text-[10px] font-semibold text-pink-200 shrink-0">
+                          ▶ Play
+                        </span>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -1200,7 +1194,12 @@ export default function MusicRoomPage() {
                           <div className="min-w-0">
                             <p className="text-sm font-bold text-white truncate">{pl.name}</p>
                             <p className="text-[11px] text-zinc-400">
-                              {pl.tracks.length} tracks • {pl.sourceType === 'spotify' ? 'Spotify' : 'Custom'}
+                              {pl.tracks.length} tracks •{' '}
+                              {pl.sourceType === 'spotify'
+                                ? 'Spotify'
+                                : pl.sourceType === 'searched'
+                                ? 'History'
+                                : 'Custom'}
                             </p>
                           </div>
                         </button>
@@ -1224,38 +1223,54 @@ export default function MusicRoomPage() {
                           {pl.tracks.map((track) => {
                             const isCurrent = roomState?.activeTrackId === track.id;
                             return (
-                              <button
+                              <div
                                 key={track.id}
-                                type="button"
-                                onClick={() => handlePlayTrack(track.id)}
-                                className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left transition-colors ${
+                                className={`flex items-center justify-between gap-1 px-3 py-2 transition-colors ${
                                   isCurrent ? 'bg-pink-500/20' : 'hover:bg-white/[0.05]'
                                 }`}
                               >
-                                <div className="min-w-0 flex-1">
-                                  <p
-                                    className={`text-xs font-semibold truncate ${
-                                      isCurrent ? 'text-pink-300' : 'text-zinc-100'
-                                    }`}
-                                  >
-                                    {isCurrent ? '▶ ' : ''}
-                                    {track.title}
-                                  </p>
-                                  <p className="text-[11px] text-zinc-400 truncate">
-                                    {track.artist || 'Unknown artist'}
-                                  </p>
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  {track.durationSec ? (
-                                    <span className="text-[10px] text-zinc-500 font-mono">
-                                      {formatMusicDuration(track.durationSec)}
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlayTrack(track.id)}
+                                  className="flex items-center justify-between gap-2 flex-1 min-w-0 text-left py-0.5"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p
+                                      className={`text-xs font-semibold truncate ${
+                                        isCurrent ? 'text-pink-300' : 'text-zinc-100'
+                                      }`}
+                                    >
+                                      {isCurrent ? '▶ ' : ''}
+                                      {track.title}
+                                    </p>
+                                    <p className="text-[11px] text-zinc-400 truncate">
+                                      {track.artist || 'Unknown artist'}
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {track.durationSec ? (
+                                      <span className="text-[10px] text-zinc-500 font-mono">
+                                        {formatMusicDuration(track.durationSec)}
+                                      </span>
+                                    ) : null}
+                                    <span className="text-xs text-zinc-400">
+                                      {track.youtubeVideoId ? '▶' : ytConfigured ? '✨' : '🔗'}
                                     </span>
-                                  ) : null}
-                                  <span className="text-xs text-zinc-400">
-                                    {track.youtubeVideoId ? '▶' : ytConfigured ? '✨' : '🔗'}
-                                  </span>
-                                </div>
-                              </button>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await deleteMusicTrack(track.id);
+                                    await refreshPlaylists();
+                                  }}
+                                  className="p-1.5 text-[11px] text-zinc-500 hover:text-rose-400 shrink-0"
+                                  aria-label={`Remove ${track.title}`}
+                                  title="Delete song"
+                                >
+                                  ✕
+                                </button>
+                              </div>
                             );
                           })}
                         </div>

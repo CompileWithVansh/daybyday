@@ -73,6 +73,24 @@ export function formatMusicDuration(totalSeconds: number | null | undefined): st
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+/**
+ * Normalizes a track title/artist for deduplication across playlists & YouTube matches.
+ */
+export function normalizeTrackKey(title: string, artist: string = ''): string {
+  const cleanTitle = (title || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\b(official|audio|video|lyrics?|full song|hd|4k|remix|from)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const cleanArtist = (artist || '')
+    .toLowerCase()
+    .split(',')[0]
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return `${cleanTitle}::${cleanArtist}`;
+}
+
 export interface ParsedSpotifyPlaylistPayload {
   name: string;
   coverUrl: string | null;

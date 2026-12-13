@@ -7,6 +7,7 @@ import {
   extractSpotifyPlaylistId,
   extractYouTubeVideoId,
   parseSpotifyEmbedHtml,
+  normalizeTrackKey,
   type ParsedSpotifyPlaylistPayload,
 } from '@/lib/music-helpers';
 import { broadcastMusicEvent, getPusherPublicConfig } from '@/lib/realtime';
@@ -160,7 +161,102 @@ async function getOrInitRoomRow() {
   });
 }
 
+async function getOrCreateSearchedPlaylist(userId: number, fallbackCover?: string | null) {
+  await ensureMusicRoomTables();
+  let pl = await prisma.musicPlaylist.findFirst({
+    where: { sourceType: 'searched' },
+    orderBy: { id: 'asc' },
+  });
+  if (pl) return pl;
+
+  const legacyCustom = await prisma.musicPlaylist.findFirst({
+    where: { sourceType: 'custom' },
+    orderBy: { id: 'asc' },
+  });
+  if (legacyCustom) {
+    pl = await prisma.musicPlaylist.update({
+      where: { id: legacyCustom.id },
+      data: { name: 'Searched Songs 🔍', sourceType: 'searched' },
+    });
+    return pl;
+  }
+
+  return prisma.musicPlaylist.create({
+    data: {
+      name: 'Searched Songs 🔍',
+      sourceType: 'searched',
+      coverUrl: fallbackCover || null,
+      createdById: userId,
+    },
+  });
+}
+
+async function upsertTrackInSearchedPlaylist(
+  userId: number,
+  input: { title: string; artist: string; coverUrl: string | null; youtubeVideoId: string }
+) {
+  const searchedPl = await getOrCreateSearchedPlaylist(userId, input.coverUrl);
+  const existingTracks = await prisma.musicTrack.findMany({
+    where: { playlistId: searchedPl.id },
+    orderBy: { position: 'desc' },
+  });
+
+  const targetKey = normalizeTrackKey(input.title, input.artist);
+  const duplicate = existingTracks.find(
+    (t) =>
+      t.youtubeVideoId === input.youtubeVideoId ||
+      normalizeTrackKey(t.title, t.artist) === targetKey
+  );
+  if (duplicate) {
+    if (duplicate.youtubeVideoId !== input.youtubeVideoId) {
+      await prisma.musicTrack.update({
+        where: { id: duplicate.id },
+        data: { youtubeVideoId: input.youtubeVideoId },
+      });
+    }
+    return { playlistId: searchedPl.id, track: duplicate, created: false };
+  }
+
+  const nextPos = (existingTracks[0]?.position ?? -1) + 1;
+  const created = await prisma.musicTrack.create({
+    data: {
+      playlistId: searchedPl.id,
+      position: nextPos,
+      title: input.title.slice(0, 200),
+      artist: input.artist.slice(0, 120),
+      coverUrl: input.coverUrl,
+      youtubeVideoId: input.youtubeVideoId,
+    },
+  });
+  return { playlistId: searchedPl.id, track: created, created: true };
+}
+
+async function findCachedYouTubeMatchInDb(title: string, artist: string): Promise<string | null> {
+  const allLinked = await prisma.musicTrack.findMany({
+    where: { youtubeVideoId: { not: null } },
+    select: { title: true, artist: true, youtubeVideoId: true },
+  });
+  const fullKey = normalizeTrackKey(title, artist);
+  const titleOnly = normalizeTrackKey(title, '');
+  for (const row of allLinked) {
+    if (!row.youtubeVideoId) continue;
+    if (normalizeTrackKey(row.title, row.artist) === fullKey) {
+      return row.youtubeVideoId;
+    }
+  }
+  for (const row of allLinked) {
+    if (!row.youtubeVideoId) continue;
+    if (normalizeTrackKey(row.title, '') === titleOnly && titleOnly.length > 2) {
+      return row.youtubeVideoId;
+    }
+  }
+  return null;
+}
+
 async function resolveYouTubeVideoId(title: string, artist: string): Promise<string | null> {
+  const dbMatch = await findCachedYouTubeMatchInDb(title, artist);
+  if (dbMatch) return dbMatch;
+
   const apiKey = (process.env.YOUTUBE_API_KEY || '').trim();
   if (!apiKey) return null;
 
@@ -394,20 +490,44 @@ export async function importSpotifyPlaylist(playlistInput: string): Promise<{
       };
     }
 
-    // Preserve any already-cached YouTube matches for matching spotifyTrackIds
+    // Deduplicate tracks inside Spotify playlist and reuse any cached YouTube matches from DB
     const existingPl = await prisma.musicPlaylist.findUnique({
       where: { spotifyPlaylistId: spotifyId },
       include: { tracks: true },
     });
 
-    const cachedYoutubeBySpotifyId = new Map<string, string>();
+    const allLinkedTracks = await prisma.musicTrack.findMany({
+      where: { youtubeVideoId: { not: null } },
+      select: { spotifyTrackId: true, title: true, artist: true, youtubeVideoId: true },
+    });
+
+    const cachedBySpotifyId = new Map<string, string>();
+    const cachedByKey = new Map<string, string>();
     if (existingPl) {
       for (const t of existingPl.tracks) {
         if (t.spotifyTrackId && t.youtubeVideoId) {
-          cachedYoutubeBySpotifyId.set(t.spotifyTrackId, t.youtubeVideoId);
+          cachedBySpotifyId.set(t.spotifyTrackId, t.youtubeVideoId);
         }
       }
     }
+    for (const t of allLinkedTracks) {
+      if (!t.youtubeVideoId) continue;
+      if (t.spotifyTrackId) cachedBySpotifyId.set(t.spotifyTrackId, t.youtubeVideoId);
+      cachedByKey.set(normalizeTrackKey(t.title, t.artist), t.youtubeVideoId);
+    }
+
+    const seenSpotifyIds = new Set<string>();
+    const seenTrackKeys = new Set<string>();
+    const dedupedTracks = parsed.tracks.filter((t) => {
+      if (t.spotifyTrackId) {
+        if (seenSpotifyIds.has(t.spotifyTrackId)) return false;
+        seenSpotifyIds.add(t.spotifyTrackId);
+      }
+      const k = normalizeTrackKey(t.title, t.artist);
+      if (seenTrackKeys.has(k)) return false;
+      seenTrackKeys.add(k);
+      return true;
+    });
 
     const playlist = await prisma.musicPlaylist.upsert({
       where: { spotifyPlaylistId: spotifyId },
@@ -426,16 +546,23 @@ export async function importSpotifyPlaylist(playlistInput: string): Promise<{
 
     await prisma.musicTrack.deleteMany({ where: { playlistId: playlist.id } });
     await prisma.musicTrack.createMany({
-      data: parsed.tracks.map((t, index) => ({
-        playlistId: playlist.id,
-        position: index,
-        title: t.title.slice(0, 200),
-        artist: t.artist.slice(0, 200),
-        coverUrl: t.coverUrl,
-        durationSec: t.durationSec,
-        spotifyTrackId: t.spotifyTrackId,
-        youtubeVideoId: t.spotifyTrackId ? cachedYoutubeBySpotifyId.get(t.spotifyTrackId) || null : null,
-      })),
+      data: dedupedTracks.map((t, index) => {
+        const key = normalizeTrackKey(t.title, t.artist);
+        const matchedYt =
+          (t.spotifyTrackId ? cachedBySpotifyId.get(t.spotifyTrackId) : undefined) ||
+          cachedByKey.get(key) ||
+          null;
+        return {
+          playlistId: playlist.id,
+          position: index,
+          title: t.title.slice(0, 200),
+          artist: t.artist.slice(0, 200),
+          coverUrl: t.coverUrl,
+          durationSec: t.durationSec,
+          spotifyTrackId: t.spotifyTrackId,
+          youtubeVideoId: matchedYt,
+        };
+      }),
     });
 
     const fullPlaylist = await prisma.musicPlaylist.findUnique({
@@ -489,9 +616,29 @@ export async function deleteMusicPlaylist(playlistId: number): Promise<{
   }
 }
 
+export async function deleteMusicTrack(trackId: number): Promise<{
+  success: boolean;
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureMusicRoomTables();
+    await prisma.musicTrack.delete({ where: { id: trackId } });
+    await prisma.musicRoomState.updateMany({
+      where: { id: 1, activeTrackId: trackId },
+      data: { activeTrackId: null },
+    });
+    await broadcastMusicEvent('playlist-updated', { deletedTrackId: trackId });
+    return { success: true };
+  } catch {
+    return { success: false, error: 'Could not delete song.' };
+  }
+}
+
 export async function addYouTubeTrackToRoom(input: {
   youtubeUrl: string;
-  playlistId?: number | null;
   playImmediately?: boolean;
   clientId?: string;
 }): Promise<{
@@ -536,39 +683,11 @@ export async function addYouTubeTrackToRoom(input: {
       // Fallback defaults are fine
     }
 
-    let targetPlaylistId = input.playlistId || null;
-    if (!targetPlaylistId) {
-      let customPl = await prisma.musicPlaylist.findFirst({
-        where: { sourceType: 'custom' },
-        orderBy: { id: 'asc' },
-      });
-      if (!customPl) {
-        customPl = await prisma.musicPlaylist.create({
-          data: {
-            name: 'Our Quick Queue 🎧',
-            sourceType: 'custom',
-            coverUrl,
-            createdById: user.id,
-          },
-        });
-      }
-      targetPlaylistId = customPl.id;
-    }
-
-    const lastTrack = await prisma.musicTrack.findFirst({
-      where: { playlistId: targetPlaylistId },
-      orderBy: { position: 'desc' },
-    });
-
-    const track = await prisma.musicTrack.create({
-      data: {
-        playlistId: targetPlaylistId,
-        position: (lastTrack?.position ?? -1) + 1,
-        title,
-        artist,
-        coverUrl,
-        youtubeVideoId: videoId,
-      },
+    const { playlistId: targetPlaylistId, track } = await upsertTrackInSearchedPlaylist(user.id, {
+      title,
+      artist,
+      coverUrl,
+      youtubeVideoId: videoId,
     });
 
     await broadcastMusicEvent('playlist-updated', { playlistId: targetPlaylistId });
@@ -729,8 +848,6 @@ export async function playYouTubeVideoInRoom(input: {
   title: string;
   artist: string;
   coverUrl: string;
-  playlistId?: number | null;
-  saveToPlaylist?: boolean;
   clientId?: string;
 }): Promise<{
   success: boolean;
@@ -743,46 +860,17 @@ export async function playYouTubeVideoInRoom(input: {
 
     await ensureMusicRoomTables();
 
-    let activeTrackId: number | null = null;
-    let activePlaylistId: number | null = input.playlistId || null;
-
-    if (input.saveToPlaylist) {
-      if (!activePlaylistId) {
-        let customPl = await prisma.musicPlaylist.findFirst({
-          where: { sourceType: 'custom' },
-          orderBy: { id: 'asc' },
-        });
-        if (!customPl) {
-          customPl = await prisma.musicPlaylist.create({
-            data: {
-              name: 'Our Quick Queue 🎧',
-              sourceType: 'custom',
-              coverUrl: input.coverUrl,
-              createdById: user.id,
-            },
-          });
-        }
-        activePlaylistId = customPl.id;
+    const { playlistId: activePlaylistId, track: savedTrack } = await upsertTrackInSearchedPlaylist(
+      user.id,
+      {
+        title: input.title,
+        artist: input.artist,
+        coverUrl: input.coverUrl,
+        youtubeVideoId: input.videoId,
       }
-
-      const lastTrack = await prisma.musicTrack.findFirst({
-        where: { playlistId: activePlaylistId },
-        orderBy: { position: 'desc' },
-      });
-
-      const createdTrack = await prisma.musicTrack.create({
-        data: {
-          playlistId: activePlaylistId,
-          position: (lastTrack?.position ?? -1) + 1,
-          title: input.title.slice(0, 200),
-          artist: input.artist.slice(0, 120),
-          coverUrl: input.coverUrl,
-          youtubeVideoId: input.videoId,
-        },
-      });
-      activeTrackId = createdTrack.id;
-      await broadcastMusicEvent('playlist-updated', { playlistId: activePlaylistId });
-    }
+    );
+    const activeTrackId = savedTrack.id;
+    await broadcastMusicEvent('playlist-updated', { playlistId: activePlaylistId });
 
     const nowMs = BigInt(Date.now());
     const updatedRoom = await prisma.musicRoomState.upsert({
