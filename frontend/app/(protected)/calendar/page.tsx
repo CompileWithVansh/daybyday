@@ -20,6 +20,7 @@ import {
   type EventCategory,
 } from '@/lib/calendar-events';
 import { PageTransition } from '@/components/PageTransition';
+import { readFreshTabCache, writeTabCache } from '@/lib/tabCache';
 
 interface AnnotationData {
   id: number;
@@ -81,20 +82,26 @@ export default function CalendarPage() {
 
   const todayStr = useMemo(() => getIstDateInfo().dateStr, []);
 
-  const loadCalendarBundle = useCallback(async (month: number, year: number, showSpinner = false) => {
+  const loadCalendarBundle = useCallback(async (month: number, year: number, showSpinner = false, force = false) => {
     const cacheKey = `daybyday_cal_bundle_${year}_${month}`;
+    const cached = readFreshTabCache<{
+      currentUserId?: number;
+      annotations?: AnnotationData[];
+      events?: CalendarEventItem[];
+    }>(cacheKey, 30_000);
+
     let hadCached = false;
-    try {
-      const cachedRaw = sessionStorage.getItem(cacheKey);
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw);
-        if (cached.annotations) setAnnotations(cached.annotations);
-        if (cached.events) setEvents(cached.events);
-        if (cached.currentUserId) setCurrentUserId(cached.currentUserId);
-        setLoading(false);
-        hadCached = true;
-      }
-    } catch {}
+    if (cached.data) {
+      if (cached.data.annotations) setAnnotations(cached.data.annotations);
+      if (cached.data.events) setEvents(cached.data.events);
+      if (cached.data.currentUserId) setCurrentUserId(cached.data.currentUserId);
+      setLoading(false);
+      hadCached = true;
+    }
+
+    if (!force && cached.isFresh) {
+      return;
+    }
 
     if (showSpinner && !hadCached) {
       setLoading(true);
@@ -105,16 +112,11 @@ export default function CalendarPage() {
       if (res.currentUserId !== undefined) setCurrentUserId(res.currentUserId);
       if (res.annotations) setAnnotations(res.annotations);
       if (res.events) setEvents(res.events);
-      try {
-        sessionStorage.setItem(
-          cacheKey,
-          JSON.stringify({
-            currentUserId: res.currentUserId,
-            annotations: res.annotations,
-            events: res.events,
-          })
-        );
-      } catch {}
+      writeTabCache(cacheKey, {
+        currentUserId: res.currentUserId,
+        annotations: res.annotations,
+        events: res.events,
+      });
     }
     setLoading(false);
   }, []);
@@ -150,7 +152,7 @@ export default function CalendarPage() {
 
   useEffect(() => {
     const handleCalendarUpdate = () => {
-      loadCalendarBundle(currentMonth, currentYear, false);
+      loadCalendarBundle(currentMonth, currentYear, false, true);
     };
     window.addEventListener('daybyday-calendar-updated', handleCalendarUpdate);
     return () => window.removeEventListener('daybyday-calendar-updated', handleCalendarUpdate);
@@ -208,7 +210,7 @@ export default function CalendarPage() {
       note: modalNote,
     });
 
-    await loadCalendarBundle(currentMonth, currentYear, false);
+    await loadCalendarBundle(currentMonth, currentYear, false, true);
     setSaving(false);
     setShowEditMode(false);
     setShowViewModal(false);
@@ -306,7 +308,7 @@ export default function CalendarPage() {
 
     if (res.success) {
       setShowEventModal(false);
-      await loadCalendarBundle(currentMonth, currentYear, false);
+      await loadCalendarBundle(currentMonth, currentYear, false, true);
     } else {
       setEvError(res.error || 'Failed to save event.');
     }
@@ -315,7 +317,7 @@ export default function CalendarPage() {
   const handleDeleteEvent = async (id: number) => {
     const res = await deleteCalendarEvent(id);
     if (res.success) {
-      await loadCalendarBundle(currentMonth, currentYear, false);
+      await loadCalendarBundle(currentMonth, currentYear, false, true);
     }
   };
 

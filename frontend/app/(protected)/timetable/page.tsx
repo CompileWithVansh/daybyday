@@ -5,7 +5,10 @@ import Link from 'next/link';
 import { PageTransition } from '@/components/PageTransition';
 import { PinkCard } from '@/components/PinkCard';
 import { getTimetable, updateTimetableSlot, seedDefaultTimetable, importTimetableJson } from '@/actions/timetable.actions';
+import { readFreshTabCache, writeTabCache } from '@/lib/tabCache';
 import { useToast } from '@/components/Toast';
+
+const TIMETABLE_CACHE_KEY = 'daybyday_timetable_v1';
 
 interface SlotData {
   id: number;
@@ -119,12 +122,24 @@ export default function TimetablePage() {
   const [formNotes, setFormNotes] = useState('');
   const [formType, setFormType] = useState('Class');
 
-  const fetchTimetable = async () => {
-    setLoading(true);
+  const fetchTimetable = async (force = false) => {
+    const cached = readFreshTabCache<SlotData[]>(TIMETABLE_CACHE_KEY, 30_000);
+    if (cached.data) {
+      setTimetable(cached.data);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    if (!force && cached.isFresh) {
+      return;
+    }
+
     const result = await getTimetable();
     if (result.success && result.data) {
       setTimetable(result.data);
-    } else {
+      writeTabCache(TIMETABLE_CACHE_KEY, result.data);
+    } else if (!cached.data) {
       showToast(result.error || 'Failed to load timetable.', 'error');
     }
     setLoading(false);
@@ -161,7 +176,7 @@ export default function TimetablePage() {
       showToast(`Timetable updated (${result.count || 0} slots)! ✨`);
       setShowImportModal(false);
       setImportJsonText('');
-      await fetchTimetable();
+      await fetchTimetable(true);
     } else {
       setImportError(result.error || 'Invalid timetable JSON.');
     }
@@ -186,7 +201,7 @@ export default function TimetablePage() {
     const result = await seedDefaultTimetable();
     if (result.success) {
       showToast('Timetable reset to default schedule!');
-      await fetchTimetable();
+      await fetchTimetable(true);
     } else {
       showToast('Failed to reset timetable.', 'error');
     }
@@ -211,7 +226,7 @@ export default function TimetablePage() {
     if (result.success) {
       showToast('Schedule slot updated successfully!');
       setEditingSlot(null);
-      await fetchTimetable();
+      await fetchTimetable(true);
     } else {
       showToast(result.error || 'Failed to update schedule slot.', 'error');
     }

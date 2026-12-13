@@ -14,7 +14,10 @@ import { groupPhotosByMonth, type PhotoGroup } from '@/lib/gallery';
 import { PinkButton } from '@/components/PinkButton';
 import { PinkCard } from '@/components/PinkCard';
 import { PageTransition } from '@/components/PageTransition';
+import { readFreshTabCache, writeTabCache } from '@/lib/tabCache';
 import type { Photo } from '@/types';
+
+const GALLERY_CACHE_KEY = 'daybyday_gallery_v1';
 
 interface Album {
   id: number;
@@ -43,27 +46,54 @@ export default function GalleryPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    fetchAll();
+    fetchAll(false);
   }, []);
 
-  async function fetchAll() {
-    setLoading(true);
+  async function fetchAll(force = false) {
+    const cached = readFreshTabCache<{ photos: Photo[]; albums: Album[] }>(GALLERY_CACHE_KEY, 30_000);
+    let hadCached = false;
+    if (cached.data) {
+      setPhotos(cached.data.photos);
+      setGroups(groupPhotosByMonth(cached.data.photos));
+      setAlbums(cached.data.albums);
+      setLoading(false);
+      hadCached = true;
+    }
+
+    if (!force && cached.isFresh) {
+      return;
+    }
+
+    if (!hadCached) {
+      setLoading(true);
+    }
     setError(null);
+
     const [photosResult, albumsResult] = await Promise.all([
       getPhotos(),
       getAlbums(),
     ]);
 
+    const nextPhotos = photosResult.success && photosResult.data
+      ? (photosResult.data as unknown as Photo[])
+      : cached.data?.photos || [];
+    const nextAlbums = albumsResult.success && albumsResult.data
+      ? (albumsResult.data as unknown as Album[])
+      : cached.data?.albums || [];
+
     if (photosResult.success && photosResult.data) {
-      const photoData = photosResult.data as unknown as Photo[];
-      setPhotos(photoData);
-      setGroups(groupPhotosByMonth(photoData));
-    } else {
+      setPhotos(nextPhotos);
+      setGroups(groupPhotosByMonth(nextPhotos));
+    } else if (!hadCached) {
       setError(photosResult.error || 'Failed to load photos');
     }
 
     if (albumsResult.success && albumsResult.data) {
-      setAlbums(albumsResult.data as unknown as Album[]);
+      setAlbums(nextAlbums);
+    }
+
+    if (photosResult.success || albumsResult.success) {
+      writeTabCache(GALLERY_CACHE_KEY, { photos: nextPhotos, albums: nextAlbums });
     }
 
     setLoading(false);
@@ -89,7 +119,7 @@ export default function GalleryPage() {
     }
 
     if (result.success) {
-      await fetchAll();
+      await fetchAll(true);
       // Refresh active album data if inside one
       if (activeAlbum) {
         const albumsResult = await getAlbums();
@@ -125,7 +155,9 @@ export default function GalleryPage() {
       // Refresh albums to show the new one
       const albumsResult = await getAlbums();
       if (albumsResult.success && albumsResult.data) {
-        setAlbums(albumsResult.data as unknown as Album[]);
+        const nextAlbums = albumsResult.data as unknown as Album[];
+        setAlbums(nextAlbums);
+        writeTabCache(GALLERY_CACHE_KEY, { photos, albums: nextAlbums });
       }
     } else {
       setError(result.error || 'Failed to create album');
@@ -173,7 +205,7 @@ export default function GalleryPage() {
                   const result = await deleteAlbum(activeAlbum.id);
                   if (result.success) {
                     setActiveAlbum(null);
-                    await fetchAll();
+                    await fetchAll(true);
                   } else {
                     setError(result.error || 'Failed to delete album');
                   }
@@ -252,7 +284,7 @@ export default function GalleryPage() {
                 const result = await deletePhoto(selectedPhoto.id);
                 if (result.success) {
                   setSelectedPhoto(null);
-                  await fetchAll();
+                  await fetchAll(true);
                   // Refresh active album
                   const albumsResult = await getAlbums();
                   if (albumsResult.success && albumsResult.data) {
@@ -404,7 +436,7 @@ export default function GalleryPage() {
               const result = await deletePhoto(selectedPhoto.id);
               if (result.success) {
                 setSelectedPhoto(null);
-                await fetchAll();
+                await fetchAll(true);
               } else {
                 setError(result.error || 'Failed to delete');
               }

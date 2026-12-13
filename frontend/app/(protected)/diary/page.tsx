@@ -24,7 +24,12 @@ import {
   OfflineDiaryEntry,
 } from '@/lib/offlineStorage';
 import { getIstDateInfo, computeEventOccurrence } from '@/lib/calendar-events';
+import { readFreshTabCache, writeTabCache, isTimestampFresh, markTimestampFresh } from '@/lib/tabCache';
 import { formatDate } from '@/lib/utils';
+
+const DIARY_MINE_FRESH_KEY = 'daybyday_diary_mine_at';
+const DIARY_PARTNER_FRESH_KEY = 'daybyday_diary_partner_at';
+const MEET_PLANS_CACHE_KEY = 'daybyday_meet_plans_v2';
 
 type DiaryTab = 'mine' | 'partner' | 'plans';
 
@@ -57,14 +62,18 @@ export default function DiaryPage() {
 
   const todayIst = useMemo(() => getIstDateInfo().dateStr, []);
 
-  // Fetch entries immediately (zero PIN wait, instant cache hydration)
-  const fetchEntries = useCallback(async () => {
+  // Fetch entries immediately (zero PIN wait, instant cache hydration + 30s tab cooldown)
+  const fetchEntries = useCallback(async (force = false) => {
     const cached = getCachedEntries();
     setEntries(cached);
     setPendingSyncCount(getSyncQueue().length);
 
     if (typeof window !== 'undefined' && !navigator.onLine) {
       setIsOfflineMode(true);
+      return;
+    }
+
+    if (!force && cached.length > 0 && isTimestampFresh(DIARY_MINE_FRESH_KEY, 30_000)) {
       return;
     }
 
@@ -89,6 +98,7 @@ export default function DiaryPage() {
         }));
         cacheServerEntries(serverEntries);
         setEntries(getCachedEntries());
+        markTimestampFresh(DIARY_MINE_FRESH_KEY);
       } else {
         setIsOfflineMode(true);
       }
@@ -97,11 +107,15 @@ export default function DiaryPage() {
     }
   }, []);
 
-  const fetchPartnerEntries = useCallback(async () => {
+  const fetchPartnerEntries = useCallback(async (force = false) => {
     const cached = getCachedPartnerEntries();
     setPartnerEntries(cached);
 
     if (typeof window !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+
+    if (!force && isTimestampFresh(DIARY_PARTNER_FRESH_KEY, 30_000)) {
       return;
     }
 
@@ -124,21 +138,25 @@ export default function DiaryPage() {
         }));
         cachePartnerEntries(partnerMapped);
         setPartnerEntries(partnerMapped);
+        markTimestampFresh(DIARY_PARTNER_FRESH_KEY);
       }
     } catch {
       // Keep cached partner entries
     }
   }, []);
 
-  const fetchMeetPlans = useCallback(async () => {
-    try {
-      const cached = sessionStorage.getItem('daybyday_meet_plans');
-      if (cached) {
-        setMeetPlans(JSON.parse(cached));
-      } else {
-        setPlansLoading(true);
-      }
-    } catch {}
+  const fetchMeetPlans = useCallback(async (force = false) => {
+    const cached = readFreshTabCache<MeetPlanData[]>(MEET_PLANS_CACHE_KEY, 30_000);
+    if (cached.data) {
+      setMeetPlans(cached.data);
+      setPlansLoading(false);
+    } else {
+      setPlansLoading(true);
+    }
+
+    if (!force && cached.isFresh) {
+      return;
+    }
 
     if (typeof window !== 'undefined' && !navigator.onLine) {
       setPlansLoading(false);
@@ -148,9 +166,7 @@ export default function DiaryPage() {
     const res = await getMeetPlans();
     if (res.success && res.data) {
       setMeetPlans(res.data);
-      try {
-        sessionStorage.setItem('daybyday_meet_plans', JSON.stringify(res.data));
-      } catch {}
+      writeTabCache(MEET_PLANS_CACHE_KEY, res.data);
     }
     setPlansLoading(false);
   }, []);
@@ -168,15 +184,15 @@ export default function DiaryPage() {
       setIsSyncing(true);
       await syncPendingEntries();
       setIsSyncing(false);
-      fetchEntries();
-      fetchPartnerEntries();
+      fetchEntries(true);
+      fetchPartnerEntries(true);
     };
 
     const handleOffline = () => setIsOfflineMode(true);
 
     const handleSyncComplete = () => {
-      fetchEntries();
-      fetchPartnerEntries();
+      fetchEntries(true);
+      fetchPartnerEntries(true);
     };
 
     window.addEventListener('online', handleOnline);
@@ -198,8 +214,8 @@ export default function DiaryPage() {
     setIsSyncing(true);
     await syncPendingEntries();
     setIsSyncing(false);
-    fetchEntries();
-    fetchPartnerEntries();
+    fetchEntries(true);
+    fetchPartnerEntries(true);
   };
 
   const handleSearch = async (query: string) => {
@@ -318,9 +334,7 @@ export default function DiaryPage() {
       setNewPlanText('');
       const updated = [res.data, ...meetPlans];
       setMeetPlans(updated);
-      try {
-        sessionStorage.setItem('daybyday_meet_plans', JSON.stringify(updated));
-      } catch {}
+      writeTabCache(MEET_PLANS_CACHE_KEY, updated);
     }
   };
 
@@ -330,18 +344,14 @@ export default function DiaryPage() {
       .map((p) => (p.id === plan.id ? { ...p, completed: nextCompleted } : p))
       .sort((a, b) => Number(a.completed) - Number(b.completed));
     setMeetPlans(updated);
-    try {
-      sessionStorage.setItem('daybyday_meet_plans', JSON.stringify(updated));
-    } catch {}
+    writeTabCache(MEET_PLANS_CACHE_KEY, updated);
     await toggleMeetPlan(plan.id, nextCompleted);
   };
 
   const handleDeletePlan = async (id: number) => {
     const updated = meetPlans.filter((p) => p.id !== id);
     setMeetPlans(updated);
-    try {
-      sessionStorage.setItem('daybyday_meet_plans', JSON.stringify(updated));
-    } catch {}
+    writeTabCache(MEET_PLANS_CACHE_KEY, updated);
     await deleteMeetPlan(id);
   };
 

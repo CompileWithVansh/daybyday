@@ -13,6 +13,7 @@ import {
 } from '@/actions/diary-interactions.actions';
 import { getCachedEntries, getCachedPartnerEntries, saveOfflineEntry } from '@/lib/offlineStorage';
 import { getIstDateInfo } from '@/lib/calendar-events';
+import { clearTabKey } from '@/lib/tabCache';
 import { formatDateISO } from '@/lib/utils';
 
 const DRAFT_STORAGE_KEY = 'daybyday_diary_draft_new';
@@ -163,12 +164,14 @@ export default function DiaryEntryPage() {
   }, [isNew, isReadonly, existingEntry, title, content, mood, weather, date, unlockDate]);
 
   const clearDraftStorage = () => {
-    if (typeof window === 'undefined') return;
-    try {
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-      // Ignore
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
     }
+    clearTabKey('daybyday_diary_mine_at');
     setDraftRestored(false);
   };
 
