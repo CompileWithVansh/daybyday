@@ -226,6 +226,8 @@ export async function createEntry(data: {
   content: string;
   mood: string;
   weather: string;
+  images?: Array<{ id: number; url: string; name: string }>;
+  voiceNote?: { id: number; url: string; name: string } | null;
   unlockDate?: string | null;
   user?: number;
 }): Promise<CreateEntryResult> {
@@ -244,6 +246,8 @@ export async function createEntry(data: {
         content: data.content,
         mood: data.mood,
         weather: data.weather,
+        images: data.images && data.images.length > 0 ? JSON.stringify(data.images) : '[]',
+        voiceNote: data.voiceNote ? JSON.stringify(data.voiceNote) : null,
         userId: user.id,
         ...(cleanUnlock
           ? {
@@ -275,8 +279,8 @@ export async function updateEntry(
     content: string;
     mood: string;
     weather: string;
-    images: number[];
-    voiceNote: number | null;
+    images: number[] | Array<{ id: number; url: string; name: string }>;
+    voiceNote: number | { id: number; url: string; name: string } | null;
     unlockDate: string | null;
   }>
 ): Promise<UpdateEntryResult> {
@@ -302,18 +306,27 @@ export async function updateEntry(
     if (data.weather !== undefined) updateData.weather = data.weather;
 
     if (data.images !== undefined) {
-      let existingImages: Array<{ id: number; url: string; name: string }> = [];
-      try {
-        existingImages = JSON.parse(existing.images);
-      } catch {
-        existingImages = [];
+      if (data.images.length === 0) {
+        updateData.images = '[]';
+      } else if (typeof data.images[0] === 'object') {
+        updateData.images = JSON.stringify(data.images);
+      } else {
+        let existingImages: Array<{ id: number; url: string; name: string }> = [];
+        try {
+          existingImages = JSON.parse(existing.images);
+        } catch {
+          existingImages = [];
+        }
+        const ids = data.images as number[];
+        const keptImages = existingImages.filter((img) => ids.includes(img.id));
+        updateData.images = JSON.stringify(keptImages);
       }
-      const keptImages = existingImages.filter((img) => data.images!.includes(img.id));
-      updateData.images = JSON.stringify(keptImages);
     }
 
     if (data.voiceNote === null) {
       updateData.voiceNote = null;
+    } else if (data.voiceNote && typeof data.voiceNote === 'object') {
+      updateData.voiceNote = JSON.stringify(data.voiceNote);
     }
 
     if (data.unlockDate !== undefined) {
@@ -462,6 +475,10 @@ export async function uploadMedia(formData: FormData): Promise<{
       return { success: false, error: 'No file provided' };
     }
 
+    if (file.size > 10 * 1024 * 1024) {
+      return { success: false, error: 'File must be under 10 MB.' };
+    }
+
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
@@ -472,10 +489,11 @@ export async function uploadMedia(formData: FormData): Promise<{
       data: {
         id: Date.now(),
         url: result.url,
-        name: file.name,
+        name: file.name || 'media',
       },
     };
   } catch (error) {
+    console.error('uploadMedia error:', error);
     return {
       success: false,
       error: 'Unable to upload file. Please try again.',

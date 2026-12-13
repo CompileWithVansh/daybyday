@@ -297,27 +297,38 @@ export default function DiaryEntryPage() {
 
     if (typeof window !== 'undefined' && !navigator.onLine) {
       setError('Photo upload requires an active internet connection.');
+      if (imageInputRef.current) imageInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Photo is too large (max 10 MB).');
+      if (imageInputRef.current) imageInputRef.current.value = '';
       return;
     }
 
     setUploadingImage(true);
     setError(null);
 
-    const formData = new FormData();
-    formData.append('files', file);
+    try {
+      const formData = new FormData();
+      formData.append('files', file);
 
-    const result = await uploadMedia(formData);
-    if (result.success && result.data) {
-      setUploadedImages((prev) => [
-        ...prev,
-        { id: result.data!.id, url: result.data!.url, name: result.data!.name },
-      ]);
-    } else {
-      setError(result.error || 'Failed to upload image');
+      const result = await uploadMedia(formData);
+      if (result.success && result.data) {
+        setUploadedImages((prev) => [
+          ...prev,
+          { id: result.data!.id, url: result.data!.url, name: result.data!.name },
+        ]);
+      } else {
+        setError(result.error || 'Failed to upload image');
+      }
+    } catch {
+      setError('Failed to upload image. Please try again.');
+    } finally {
+      setUploadingImage(false);
+      if (imageInputRef.current) imageInputRef.current.value = '';
     }
-
-    setUploadingImage(false);
-    if (imageInputRef.current) imageInputRef.current.value = '';
   };
 
   // Voice recording
@@ -329,7 +340,17 @@ export default function DiaryEntryPage() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
+      const preferredMime =
+        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+      const mediaRecorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -338,20 +359,33 @@ export default function DiaryEntryPage() {
       };
 
       mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const mime = mediaRecorder.mimeType || preferredMime || 'audio/webm';
+        const ext = mime.includes('mp4') ? 'm4a' : 'webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: mime });
         stream.getTracks().forEach((track) => track.stop());
 
-        setUploadingVoice(true);
-        const formData = new FormData();
-        formData.append('files', audioBlob, `voice-note-${date}.webm`);
-
-        const result = await uploadMedia(formData);
-        if (result.success && result.data) {
-          setVoiceNote({ id: result.data.id, url: result.data.url, name: result.data.name });
-        } else {
-          setError(result.error || 'Failed to upload voice note');
+        if (audioBlob.size === 0) {
+          setError('No audio recorded. Please try again.');
+          return;
         }
-        setUploadingVoice(false);
+
+        setUploadingVoice(true);
+        setError(null);
+        try {
+          const formData = new FormData();
+          formData.append('files', audioBlob, `voice-note-${date}.${ext}`);
+
+          const result = await uploadMedia(formData);
+          if (result.success && result.data) {
+            setVoiceNote({ id: result.data.id, url: result.data.url, name: result.data.name });
+          } else {
+            setError(result.error || 'Failed to upload voice note');
+          }
+        } catch {
+          setError('Failed to upload voice note. Please try again.');
+        } finally {
+          setUploadingVoice(false);
+        }
       };
 
       mediaRecorder.start();
@@ -375,24 +409,35 @@ export default function DiaryEntryPage() {
 
     if (typeof window !== 'undefined' && !navigator.onLine) {
       setError('Voice upload requires internet connectivity.');
+      if (voiceInputRef.current) voiceInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Audio file is too large (max 10 MB).');
+      if (voiceInputRef.current) voiceInputRef.current.value = '';
       return;
     }
 
     setUploadingVoice(true);
     setError(null);
 
-    const formData = new FormData();
-    formData.append('files', file);
+    try {
+      const formData = new FormData();
+      formData.append('files', file);
 
-    const result = await uploadMedia(formData);
-    if (result.success && result.data) {
-      setVoiceNote({ id: result.data.id, url: result.data.url, name: result.data.name });
-    } else {
-      setError(result.error || 'Failed to upload voice note');
+      const result = await uploadMedia(formData);
+      if (result.success && result.data) {
+        setVoiceNote({ id: result.data.id, url: result.data.url, name: result.data.name });
+      } else {
+        setError(result.error || 'Failed to upload voice note');
+      }
+    } catch {
+      setError('Failed to upload voice note. Please try again.');
+    } finally {
+      setUploadingVoice(false);
+      if (voiceInputRef.current) voiceInputRef.current.value = '';
     }
-
-    setUploadingVoice(false);
-    if (voiceInputRef.current) voiceInputRef.current.value = '';
   };
 
   // Save entry (with offline support & automatic offline fallback)
@@ -456,6 +501,8 @@ export default function DiaryEntryPage() {
             content,
             mood,
             weather,
+            images: uploadedImages,
+            voiceNote: voiceNote || null,
             unlockDate: unlockDate || null,
             user: 0,
           });
@@ -498,8 +545,8 @@ export default function DiaryEntryPage() {
             content,
             mood,
             weather,
-            images: uploadedImages.map((img) => img.id),
-            voiceNote: voiceNote?.id || null,
+            images: uploadedImages,
+            voiceNote: voiceNote || null,
             unlockDate: unlockDate || null,
           });
 
@@ -526,6 +573,8 @@ export default function DiaryEntryPage() {
           content,
           mood,
           weather,
+          images: uploadedImages,
+          voiceNote: voiceNote || null,
           unlockDate: unlockDate || null,
           user: 0,
         });
@@ -1011,19 +1060,14 @@ export default function DiaryEntryPage() {
               >
                 🎙️
               </motion.span>
-              <div className="flex-1">
+              <div className="flex-1 min-w-0">
                 <p className="text-sm text-pink-700 font-medium truncate">{voiceNote.name}</p>
-                {/* Mini waveform visualization */}
-                <div className="flex items-end gap-0.5 h-4 mt-1">
-                  {[...Array(12)].map((_, i) => (
-                    <motion.div
-                      key={i}
-                      className="w-1 bg-pink-300 rounded-full"
-                      animate={{ height: [4, 8 + Math.random() * 8, 4] }}
-                      transition={{ repeat: Infinity, duration: 1.2, delay: i * 0.1 }}
-                    />
-                  ))}
-                </div>
+                <audio
+                  controls
+                  preload="metadata"
+                  src={voiceNote.url}
+                  className="w-full h-9 mt-2"
+                />
               </div>
               {!isReadonly && (
                 <button

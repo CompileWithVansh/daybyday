@@ -261,6 +261,8 @@ export async function syncPendingEntries(): Promise<{
           content: item.data.content,
           mood: item.data.mood,
           weather: item.data.weather,
+          images: item.data.images,
+          voiceNote: item.data.voiceNote ?? null,
           unlockDate: item.data.unlockDate ?? null,
         });
 
@@ -287,6 +289,8 @@ export async function syncPendingEntries(): Promise<{
           content: item.data.content,
           mood: item.data.mood,
           weather: item.data.weather,
+          images: item.data.images,
+          voiceNote: item.data.voiceNote ?? null,
           unlockDate: item.data.unlockDate ?? null,
         });
 
