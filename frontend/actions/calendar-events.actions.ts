@@ -64,6 +64,83 @@ export async function getCalendarEvents(): Promise<{
   }
 }
 
+/**
+ * Loads annotations for the requested month + all events + currentUserId in one round-trip.
+ */
+export async function getCalendarBundle(
+  month: number,
+  year: number
+): Promise<{
+  success: boolean;
+  currentUserId?: number;
+  annotations?: Array<{
+    id: number;
+    date: string;
+    completed: boolean;
+    emojis: string;
+    note: string;
+    user: { id: number; displayName: string } | null;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  events?: CalendarEventItem[];
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { success: false, error: 'Not authenticated' };
+
+    await ensureCalendarEventTable();
+
+    const lastDay = new Date(year, month, 0).getDate();
+    const startDate = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00.000Z`);
+    const endDate = new Date(`${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}T23:59:59.999Z`);
+
+    const [annotationRows, eventRows] = await Promise.all([
+      prisma.calendarAnnotation.findMany({
+        where: { date: { gte: startDate, lte: endDate } },
+        include: { user: { select: { id: true, displayName: true } } },
+        orderBy: { date: 'asc' },
+      }),
+      prisma.calendarEvent.findMany({
+        include: { createdBy: { select: { id: true, displayName: true } } },
+        orderBy: [{ date: 'asc' }, { time: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+
+    return {
+      success: true,
+      currentUserId: user.id,
+      annotations: annotationRows.map((a) => ({
+        id: a.id,
+        date: a.date.toISOString().split('T')[0],
+        completed: a.completed,
+        emojis: a.emojis,
+        note: a.note,
+        user: a.user ? { id: a.user.id, displayName: a.user.displayName } : null,
+        createdAt: a.createdAt.toISOString(),
+        updatedAt: a.updatedAt.toISOString(),
+      })),
+      events: eventRows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        date: r.date,
+        time: r.time,
+        category: (r.category as EventCategory) || 'Occasion',
+        emoji: r.emoji,
+        notes: r.notes,
+        repeatYearly: r.repeatYearly,
+        notifyOnDay: r.notifyOnDay,
+        notifyEvenWhenPaused: r.notifyEvenWhenPaused,
+        createdBy: r.createdBy,
+      })),
+    };
+  } catch (error) {
+    console.error('Failed to load calendar bundle:', error);
+    return { success: false, error: 'Unable to load calendar data.' };
+  }
+}
+
 export async function createCalendarEvent(input: {
   title: string;
   date: string;

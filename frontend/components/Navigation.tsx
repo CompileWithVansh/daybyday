@@ -1,7 +1,8 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 
 interface NavItem {
   href: string;
@@ -59,17 +60,39 @@ const navItems: NavItem[] = [
 
 export default function Navigation() {
   const pathname = usePathname();
+  const router = useRouter();
+  const [pendingHref, setPendingHref] = useState<string | null>(null);
+
+  // Warm up tab route bundles immediately so switching tabs feels instant
+  useEffect(() => {
+    navItems.forEach((item) => {
+      router.prefetch(item.href);
+    });
+  }, [router]);
+
+  // Clear optimistic highlight once navigation settles
+  useEffect(() => {
+    setPendingHref(null);
+  }, [pathname]);
+
+  const activeBase = pendingHref || pathname;
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-pink-100 shadow-[0_-2px_10px_rgba(236,72,153,0.08)] z-50 safe-bottom">
       <ul className="flex justify-around items-center h-16 max-w-lg mx-auto px-2">
         {navItems.map((item) => {
-          const isActive = pathname === item.href || pathname.startsWith(item.href + '/');
+          const isActive = activeBase === item.href || activeBase.startsWith(item.href + '/');
           return (
             <li key={item.href}>
               <Link
                 href={item.href}
-                className={`flex flex-col items-center justify-center gap-0.5 px-3 py-2 rounded-xl transition-all ${
+                prefetch={true}
+                onClick={() => {
+                  if (pathname !== item.href) {
+                    setPendingHref(item.href);
+                  }
+                }}
+                className={`relative flex flex-col items-center justify-center gap-0.5 px-3 py-2 rounded-xl transition-transform duration-100 ${
                   isActive
                     ? 'text-pink-500 scale-105'
                     : 'text-pink-300 hover:text-pink-400 active:scale-95'

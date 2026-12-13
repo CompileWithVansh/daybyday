@@ -4,10 +4,9 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import FullCalendar from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import interactionPlugin from '@fullcalendar/interaction';
-import { getAnnotations, getMonthSummary, updateAnnotation } from '@/actions/calendar.actions';
-import { getProfile } from '@/actions/auth.actions';
+import { updateAnnotation } from '@/actions/calendar.actions';
 import {
-  getCalendarEvents,
+  getCalendarBundle,
   createCalendarEvent,
   updateCalendarEvent,
   deleteCalendarEvent,
@@ -82,61 +81,80 @@ export default function CalendarPage() {
 
   const todayStr = useMemo(() => getIstDateInfo().dateStr, []);
 
-  useEffect(() => {
-    getProfile()
-      .then((p) => {
-        if (p) setCurrentUserId(p.id);
-      })
-      .catch(() => {});
-  }, []);
+  const loadCalendarBundle = useCallback(async (month: number, year: number, showSpinner = false) => {
+    const cacheKey = `daybyday_cal_bundle_${year}_${month}`;
+    let hadCached = false;
+    try {
+      const cachedRaw = sessionStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached.annotations) setAnnotations(cached.annotations);
+        if (cached.events) setEvents(cached.events);
+        if (cached.currentUserId) setCurrentUserId(cached.currentUserId);
+        setLoading(false);
+        hadCached = true;
+      }
+    } catch {}
 
-  const fetchAnnotations = useCallback(async (month: number, year: number) => {
-    setLoading(true);
-    const result = await getAnnotations(month, year);
-    if (result.success && result.data) {
-      setAnnotations(result.data);
+    if (showSpinner && !hadCached) {
+      setLoading(true);
+    }
+
+    const res = await getCalendarBundle(month, year);
+    if (res.success) {
+      if (res.currentUserId !== undefined) setCurrentUserId(res.currentUserId);
+      if (res.annotations) setAnnotations(res.annotations);
+      if (res.events) setEvents(res.events);
+      try {
+        sessionStorage.setItem(
+          cacheKey,
+          JSON.stringify({
+            currentUserId: res.currentUserId,
+            annotations: res.annotations,
+            events: res.events,
+          })
+        );
+      } catch {}
     }
     setLoading(false);
   }, []);
 
-  const fetchEvents = useCallback(async () => {
-    const res = await getCalendarEvents();
-    if (res.success && res.data) {
-      setEvents(res.data);
-    }
-  }, []);
-
-  const fetchSummary = useCallback(async (month: number, year: number) => {
+  useEffect(() => {
     const now = new Date();
-    const isCurrentOrFuture =
-      year > now.getFullYear() ||
-      (year === now.getFullYear() && month >= now.getMonth() + 1);
+    const isPastMonth =
+      currentYear < now.getFullYear() ||
+      (currentYear === now.getFullYear() && currentMonth < now.getMonth() + 1);
 
-    if (!isCurrentOrFuture) {
-      const result = await getMonthSummary(month, year);
-      if (result.success && result.data) {
-        setMonthSummary(result.data);
-      } else {
-        setMonthSummary(null);
-      }
+    if (isPastMonth && annotations.length > 0) {
+      setMonthSummary({
+        completedDays: annotations.filter((a) => a.completed).length,
+        emojiDays: annotations.filter((a) => {
+          try {
+            const p = JSON.parse(a.emojis);
+            return Array.isArray(p) && p.length > 0;
+          } catch {
+            return false;
+          }
+        }).length,
+        noteDays: annotations.filter((a) => a.note && a.note.trim().length > 0).length,
+        annotations,
+      });
     } else {
       setMonthSummary(null);
     }
-  }, []);
+  }, [annotations, currentMonth, currentYear]);
 
   useEffect(() => {
-    fetchAnnotations(currentMonth, currentYear);
-    fetchSummary(currentMonth, currentYear);
-    fetchEvents();
-  }, [currentMonth, currentYear, fetchAnnotations, fetchSummary, fetchEvents]);
+    loadCalendarBundle(currentMonth, currentYear, true);
+  }, [currentMonth, currentYear, loadCalendarBundle]);
 
   useEffect(() => {
     const handleCalendarUpdate = () => {
-      fetchAnnotations(currentMonth, currentYear);
+      loadCalendarBundle(currentMonth, currentYear, false);
     };
     window.addEventListener('daybyday-calendar-updated', handleCalendarUpdate);
     return () => window.removeEventListener('daybyday-calendar-updated', handleCalendarUpdate);
-  }, [currentMonth, currentYear, fetchAnnotations]);
+  }, [currentMonth, currentYear, loadCalendarBundle]);
 
   const handleDatesSet = (arg: { view: { currentStart: Date } }) => {
     const start = arg.view.currentStart;
@@ -190,8 +208,7 @@ export default function CalendarPage() {
       note: modalNote,
     });
 
-    await fetchAnnotations(currentMonth, currentYear);
-    await fetchSummary(currentMonth, currentYear);
+    await loadCalendarBundle(currentMonth, currentYear, false);
     setSaving(false);
     setShowEditMode(false);
     setShowViewModal(false);
@@ -281,7 +298,7 @@ export default function CalendarPage() {
 
     if (res.success) {
       setShowEventModal(false);
-      await fetchEvents();
+      await loadCalendarBundle(currentMonth, currentYear, false);
     } else {
       setEvError(res.error || 'Failed to save event.');
     }
@@ -290,7 +307,7 @@ export default function CalendarPage() {
   const handleDeleteEvent = async (id: number) => {
     const res = await deleteCalendarEvent(id);
     if (res.success) {
-      await fetchEvents();
+      await loadCalendarBundle(currentMonth, currentYear, false);
     }
   };
 

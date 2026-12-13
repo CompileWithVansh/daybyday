@@ -1,7 +1,13 @@
+import * as React from 'react';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import jwt from 'jsonwebtoken';
 import prisma from './prisma';
+
+const withRequestCache =
+  typeof (React as unknown as { cache?: unknown }).cache === 'function'
+    ? (React as unknown as { cache: <T>(fn: T) => T }).cache
+    : <T>(fn: T): T => fn;
 
 export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET?.trim();
@@ -24,7 +30,7 @@ export async function getAuthToken(): Promise<string | null> {
  * Decodes the JWT and fetches the current user from the database.
  * Returns null if no valid token or user not found.
  */
-export async function getCurrentUser() {
+export const getCurrentUser = withRequestCache(async () => {
   const token = await getAuthToken();
   if (!token) return null;
 
@@ -37,7 +43,7 @@ export async function getCurrentUser() {
   } catch {
     return null;
   }
-}
+});
 
 /**
  * Requires authentication for a route.
