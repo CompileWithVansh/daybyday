@@ -931,7 +931,7 @@ export default function MusicRoomPage() {
 
         <div
           className={`relative z-10 p-3 sm:p-4 max-w-xl mx-auto space-y-3 ${
-            activeTab === 'playlists' ? 'pb-40' : 'pb-10'
+            activeTab === 'playlists' ? 'pb-28' : 'pb-10'
           }`}
         >
           {/* ROW 1: Aligned Back | Center Title (= Tap to Sync) | Bare Invite Emoji */}
@@ -1070,96 +1070,103 @@ export default function MusicRoomPage() {
               className={`${
                 activeTab === 'chat'
                   ? 'w-full'
-                  : 'max-w-xl mx-auto pointer-events-auto shadow-[0_12px_40px_rgba(0,0,0,0.7)]'
-              } relative overflow-hidden rounded-3xl backdrop-blur-2xl bg-[#161622]/85 border border-white/15 ring-1 ring-white/10 p-3 space-y-2`}
+                  : 'max-w-xl mx-auto pointer-events-auto shadow-[0_10px_32px_rgba(236,72,153,0.18)]'
+              } relative overflow-hidden rounded-2xl backdrop-blur-2xl bg-gradient-to-r from-[#1c1324]/90 via-[#1a1322]/90 to-[#14141e]/90 border border-pink-300/20 ring-1 ring-white/5 px-2.5 pt-2 pb-1.5 space-y-1.5`}
             >
-              <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/35 to-transparent" />
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-pink-200/40 to-transparent" />
 
               {(needsTapToPlay || (!audioUnlocked && roomState?.isPlaying)) && (
                 <button
                   type="button"
                   onClick={handleTitleSync}
-                  className="w-full py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-bold shadow-sm"
+                  className="w-full py-1 rounded-xl bg-pink-500/25 border border-pink-300/40 text-pink-100 text-[11px] font-semibold"
                 >
-                  🔊 Tap to enable &amp; sync audio
+                  🔊 Tap here to unlock &amp; sync sound
                 </button>
               )}
 
-              <div className="flex items-center gap-3">
-                {/* Persistent visible YouTube mini-screen (never unmounts when switching tabs) */}
+              <div className="flex items-center gap-2.5">
+                {/* Compact visible player preview (tap border/corner or use expandedVideo toggle) */}
                 <div
-                  className={`relative rounded-xl overflow-hidden bg-black shrink-0 border border-white/15 shadow-md transition-all ${
-                    expandedVideo ? 'w-32 h-24' : 'w-14 h-11'
+                  onClick={() => setExpandedVideo((v) => !v)}
+                  className={`relative rounded-xl overflow-hidden bg-black shrink-0 border border-pink-200/20 shadow-sm cursor-pointer transition-all ${
+                    expandedVideo ? 'w-24 h-18' : 'w-10 h-10'
                   }`}
+                  title="Tap to resize video preview"
                 >
                   <div id="yt-sync-player" className="w-full h-full" />
                 </div>
 
+                {/* Compact Track Info */}
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs sm:text-sm font-bold text-white truncate">
-                    {roomState?.trackTitle || 'Pick a song from Playlists'}
+                  <p className="text-xs font-bold text-white truncate leading-tight">
+                    {roomState?.trackTitle || 'Pick a song 💕'}
                   </p>
-                  <p className="text-[11px] text-zinc-400 truncate">
-                    {roomState?.trackArtist || 'Tap Two Beats 💕 at top anytime to sync'}
-                  </p>
-                  <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 mt-0.5 whitespace-nowrap overflow-hidden">
-                    {roomState?.updatedByName && <span className="truncate">By {roomState.updatedByName}</span>}
+                  <div className="flex items-center gap-1.5 text-[10px] text-pink-200/70 mt-0.5 whitespace-nowrap overflow-hidden">
+                    <span className="truncate">
+                      {roomState?.trackArtist || 'Tap Two Beats to sync'}
+                    </span>
+                    {roomState?.youtubeVideoId && (
+                      <span className="shrink-0 font-mono text-zinc-400">
+                        • {formatMusicDuration(displayPos)}/{formatMusicDuration(displayDuration || roomState.durationSec)}
+                      </span>
+                    )}
                     {driftSec !== null && roomState?.youtubeVideoId && (
                       <span
-                        className={`shrink-0 ${
-                          driftSec <= 1.5
-                            ? 'text-emerald-400 font-semibold'
-                            : 'text-amber-400 font-semibold'
+                        className={`shrink-0 w-1.5 h-1.5 rounded-full ${
+                          driftSec <= 1.5 ? 'bg-emerald-400' : 'bg-amber-400'
                         }`}
-                      >
-                        • {driftSec <= 1.5 ? '● Synced' : `${driftSec}s drift`}
-                      </span>
+                        title={driftSec <= 1.5 ? 'In Sync' : `${driftSec}s drift`}
+                      />
                     )}
                   </div>
                 </div>
 
+                {/* Clean Vector SVG Controls (no orange Android emoji boxes) */}
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleSkip('prev')}
-                    className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
+                    className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-pink-100/80 hover:text-white active:scale-90 transition-all"
                     aria-label="Previous track"
                   >
-                    ⏮
+                    <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
+                      <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+                    </svg>
                   </button>
                   <button
                     type="button"
                     onClick={handleTogglePlayPause}
                     disabled={!roomState?.youtubeVideoId}
-                    className="w-10 h-10 rounded-full bg-white text-black hover:bg-zinc-200 flex items-center justify-center shadow-md active:scale-90 transition-all disabled:opacity-35 text-sm font-bold"
+                    className="w-8 h-8 rounded-full bg-gradient-to-br from-pink-500 to-rose-500 hover:from-pink-400 hover:to-rose-400 text-white flex items-center justify-center shadow-[0_0_14px_rgba(236,72,153,0.45)] active:scale-90 transition-all disabled:opacity-35"
                     aria-label={roomState?.isPlaying ? 'Pause' : 'Play'}
                   >
-                    {roomState?.isPlaying ? '⏸' : '▶'}
+                    {roomState?.isPlaying ? (
+                      <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
+                        <path d="M7 5h3.5v14H7zm6.5 0H17v14h-3.5z" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4 translate-x-[1px]">
+                        <path d="M8 5v14l11-7z" />
+                      </svg>
+                    )}
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSkip('next')}
-                    className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 active:scale-90 text-xs"
+                    className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-pink-100/80 hover:text-white active:scale-90 transition-all"
                     aria-label="Next track"
                   >
-                    ⏭
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedVideo((v) => !v)}
-                    className="w-7 h-7 rounded-full bg-white/10 border border-white/10 flex items-center justify-center text-[10px] text-zinc-300"
-                    title="Resize video preview"
-                  >
-                    {expandedVideo ? '▾' : '▴'}
+                    <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4">
+                      <path d="M16 6h2v12h-2zm-10 12l8.5-6L6 6z" />
+                    </svg>
                   </button>
                 </div>
               </div>
 
+              {/* Ultra-thin interactive progress bar */}
               {roomState?.youtubeVideoId && (
-                <div className="flex items-center gap-2 px-0.5">
-                  <span className="text-[10px] text-zinc-400 font-mono w-8">
-                    {formatMusicDuration(displayPos)}
-                  </span>
+                <div className="pt-0.5 flex items-center">
                   <input
                     type="range"
                     min={0}
@@ -1169,12 +1176,9 @@ export default function MusicRoomPage() {
                       Math.max(1, Math.floor(displayDuration || roomState.durationSec || 180))
                     )}
                     onChange={(e) => handleSeek(Number(e.target.value))}
-                    className="flex-1 accent-pink-400 h-1 cursor-pointer"
+                    className="w-full accent-pink-400 h-[3px] cursor-pointer rounded-full"
                     aria-label="Seek track position"
                   />
-                  <span className="text-[10px] text-zinc-400 font-mono w-8 text-right">
-                    {formatMusicDuration(displayDuration || roomState.durationSec)}
-                  </span>
                 </div>
               )}
             </div>
